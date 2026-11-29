@@ -26,7 +26,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
     await route.fulfill({ status: 503, contentType: "text/plain", body: "CI connection interrupted" });
   });
   await enter(page, student.loginId, student.password);
-  await expect(page.getByRole("alert")).toContainText("로그인 응답을 확인하지 못했어요.");
+  await expect(page.getByRole("alert").filter({ hasText: "로그인 응답을 확인하지 못했어요." })).toBeVisible();
   await expect(page.getByLabel("학생 아이디 또는 선생님 이메일", { exact: true })).toHaveValue(student.loginId);
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
   runtimeCheck.phase("initial-login");
