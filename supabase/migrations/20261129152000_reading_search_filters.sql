@@ -34,8 +34,12 @@ begin
         then r.created_at < ((p_to + 1)::timestamp at time zone 'Asia/Seoul') else r.recorded_on<=p_to end)
       and (p_review='' or (p_review='pending' and r.status='completed' and not r.verified)
         or (p_review='confirmed' and r.verified))
-      and (p_query='' or (coalesce(r.title,'')||' '||r.body||' '||r.question||' '||
-        coalesce(r.activity,'')||' '||r.student_name) ilike pattern escape E'\\')
+      and case when p_query='' then true
+        when r.body is not null and r.question is not null and r.student_name is not null
+          and r.title ilike pattern escape E'\\' then true
+        else (coalesce(r.title,'')||' '||r.body||' '||r.question||' '||
+          coalesce(r.activity,'')||' '||r.student_name) ilike pattern escape E'\\'
+      end
   ), selected as (
     select * from matches order by sort_on desc,updated_at desc,id,kind
     limit 25 offset (p_page-1)*25

@@ -95,7 +95,7 @@ export function Today({
           {state.recentReceipts.map(receipt => <li key={receipt.id}>
             <Link className="text-link" href={recordDetailHref({
               kind: "writing", id: receipt.id, classroom_id: receipt.assignments.classroom_id,
-            }, from)} prefetch={false}>{receipt.assignments.title} · {receipt.version}번째 접수</Link>
+            }, from)} prefetch={false}>{receipt.assignments.title || "글쓰기 미션"} · {receipt.version}번째 접수</Link>
             {" · "}<time dateTime={receipt.created_at}>{formatKoreanDate(receipt.created_at, minutes)}</time>
             {" · "}{receiptLabels[receipt.status]}
           </li>)}

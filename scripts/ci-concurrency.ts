@@ -82,7 +82,7 @@ const teachers = await Promise.all([1, 0].map(async (index) => {
   const client = userClient();
   const { email, password } = f.accounts[index];
   valid(await client.auth.signInWithPassword({ email, password }), "CI_LOAD_TEACHER_LOGIN");
-  return { client, classroom: classroomIds[index === 1 ? 0 : 2] };
+  return { client, classroom: classroomIds[index === 1 ? 0 : 2], startsWithSearch: index === 1 };
 }));
 const historicalAssignmentIds = classroomIds.flatMap(classroom =>
   Array.from({ length: 100 }, (_, index) => ({ id: randomUUID(), classroom, item: index + 1 })),
@@ -110,7 +110,7 @@ commit;`);
 
 const starting = Promise.withResolvers<void>();
 let activeStudentWrites = 0;
-const teacherFlows = Promise.all(teachers.map(async ({ client, classroom }) => {
+const teacherFlows = Promise.all(teachers.map(async ({ client, classroom, startsWithSearch }) => {
   await starting.promise;
   const overlapping = activeStudentWrites;
   if (!overlapping) throw Error("CI_MIXED_WRITE_OVERLAP_MISSING");
@@ -120,16 +120,18 @@ const teacherFlows = Promise.all(teachers.map(async ({ client, classroom }) => {
     valid(result, label);
     return { result, ms: Math.round(performance.now() - begin) };
   }
-  const [search, review] = await Promise.all([
-    measure(client.rpc("record_search_filtered", {
+  const readSearch = () => measure(client.rpc("record_search_filtered", {
       p_kind: "writing", p_classroom: classroom, p_student: null, p_query: "CI-MIXED-WRITING-",
       p_from: null, p_to: null, p_status: "", p_page: 1, p_date_basis: "read", p_review: "",
-    }), "CI_MIXED_SEARCH"),
-    measure(client.rpc("review_queue_filtered", {
+    }), "CI_MIXED_SEARCH");
+  const readReview = () => measure(client.rpc("review_queue_filtered", {
       p_classroom: classroom, p_kind: "writing", p_page: 1, p_student: "", p_mission: "CI 동시 조회 이력",
       p_wait_days: 0, p_version: "revision", p_include_body: false,
-    }), "CI_MIXED_REVIEW"),
-  ]);
+    }), "CI_MIXED_REVIEW");
+  // One teacher starts in search while the other opens the queue.
+  const firstReview = startsWithSearch ? null : await readReview();
+  const search = await readSearch();
+  const review = firstReview ?? await readReview();
   const matches = search.result.data, queue = review.result.data;
   const outside = (row: { classroom_id: string; body?: string }) => row.classroom_id !== classroom || "body" in row;
   if (matches?.total !== 10000 || matches.rows.length !== 25 || matches.rows.some(outside))
@@ -219,8 +221,8 @@ try {
     delete from public.submissions where assignment_id in (${historyScope});
     delete from public.assignments where id in (${historyScope});
     delete from public.enrollments where student_id='${f.mobile.id}' and classroom_id in ('${classroomIds[1]}','${classroomIds[2]}');
-    analyze public.submissions;
-    commit;`);
+    commit;
+    vacuum analyze public.submissions;`);
 }
 const ids = users.map((x) => x.id);
 const readings = await admin

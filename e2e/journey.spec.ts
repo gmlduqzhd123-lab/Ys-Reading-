@@ -112,8 +112,12 @@ test("feedback stays with its submission and the previous batch draft still open
   // Move the still-valid selection onto page two of this isolated class.
   expect(fixture.url).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):54321$/);
   expect(first.id).toMatch(/^[a-f0-9-]{36}$/);
-  execFileSync("docker", ["exec", "-i", "supabase_db_bookforest", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"], {
-    input: `with source as (
+  expect(classroom).toMatch(/^[a-f0-9-]{36}$/);
+  const testSql = (input: string) => execFileSync(
+    "docker", ["exec", "-i", "supabase_db_bookforest", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"],
+    { input, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  testSql(`with source as (
       select s.student_id,a.classroom_id,a.mission_id from public.submissions s
       join public.assignments a on a.id=s.assignment_id where s.id='${first.id}'
     ), added as (
@@ -123,25 +127,31 @@ test("feedback stays with its submission and the previous batch draft still open
     )
     insert into public.submissions(assignment_id,student_id,title,body,version,request_id,created_at)
     select added.id,source.student_id,'CI 오래된 목록 항목','페이지 이동을 위한 합성 글입니다.',1,gen_random_uuid(),'2020-01-01'
-    from added cross join source;`,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  await page.goto(review);
-  await expect(page.getByRole("region", { name: "검토할 기록" }).getByRole("button", { name: new RegExp(first.title) })).toHaveCount(0);
-  await restore.click();
-  await expect(page.getByText(/이미 검토를 마친 기록 1건을 제외했어요/)).toBeVisible();
-  await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
-  await expect(page.getByRole("heading", { name: "선택한 1건 처리", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeDisabled();
-  const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "저장한 교사 초안 원본 파일로 보관", exact: true }).click();
-  const original = JSON.parse(fs.readFileSync((await (await downloading).path())!, "utf8"));
-  expect(original.payload).toMatchObject({ selected: [first.id, second.id], body: "CI 기존 일괄 검토 초안" });
-  const recovered = page.locator("article.review-card").filter({ hasText: first.title });
-  await expect(recovered.getByText("다른 묶음에서 복원한 기록", { exact: true })).toBeVisible();
-  await recovered.locator("summary").click();
-  await recovered.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true }).check();
-  await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeEnabled();
+    from added cross join source;`);
+  try {
+    await page.goto(review);
+    await expect(page.getByRole("region", { name: "검토할 기록" }).getByRole("button", { name: new RegExp(first.title) })).toHaveCount(0);
+    await restore.click();
+    await expect(page.getByText(/이미 검토를 마친 기록 1건을 제외했어요/)).toBeVisible();
+    await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
+    await expect(page.getByRole("heading", { name: "선택한 1건 처리", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeDisabled();
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "저장한 교사 초안 원본 파일로 보관", exact: true }).click();
+    const original = JSON.parse(fs.readFileSync((await (await downloading).path())!, "utf8"));
+    expect(original.payload).toMatchObject({ selected: [first.id, second.id], body: "CI 기존 일괄 검토 초안" });
+    const recovered = page.locator("article.review-card").filter({ hasText: first.title });
+    await expect(recovered.getByText("다른 묶음에서 복원한 기록", { exact: true })).toBeVisible();
+    await recovered.locator("summary").click();
+    await recovered.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true }).check();
+    await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeEnabled();
+  } finally {
+    const added = `select id from public.assignments where classroom_id='${classroom}' and mission_snapshot->>'title'='CI 다른 묶음 채우기'`;
+    testSql(`begin;
+      delete from public.submissions where assignment_id in (${added});
+      delete from public.assignments where id in (${added});
+      commit;`);
+  }
   checkBrowser();
 });
 
