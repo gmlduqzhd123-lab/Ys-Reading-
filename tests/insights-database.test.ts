@@ -102,6 +102,38 @@ describe("Server-side classroom insights, notices and complete record search", (
     await db.exec("set role anon");
     await reject("select public.record_search_summary()", [], "permission denied");
   });
+  it("looks up saved review targets independently of the active page and hides unavailable records", async () => {
+    const ready = await reading("다른 묶음의 기록");
+    const handled = await reading("먼저 확인한 기록");
+    const foreign = await reading("다른 학급 기록", "2026-01-01", c2, outsider);
+    await actor(t);
+    await rpc("hub_command", ["reading_verify", { id: handled }, randomUUID()]);
+    const results = await rpc("review_draft_targets", [c, "reading", [ready, handled, foreign, ready]]);
+    expect(results).toEqual([
+      { id: ready, state: "pending", row: expect.objectContaining({ id: ready, classroom_id: c, title: "다른 묶음의 기록" }) },
+      { id: handled, state: "processed" },
+      { id: foreign, state: "unavailable" },
+    ]);
+    expect(results[0].row).not.toHaveProperty("body");
+    await actor(s);
+    await reject("select public.review_draft_targets($1,'reading',$2::uuid[])", [c, [ready]], "BF_FORBIDDEN");
+    await actor(other);
+    expect(await rpc("review_draft_targets", [null, "reading", [ready]])).toEqual([{ id: ready, state: "unavailable" }]);
+  });
+  it("filters the Korean recording-date boundary and the independent teacher confirmation flag", async () => {
+    const pending = await reading("자정 이후에 남긴 기록", "2026-01-02");
+    const confirmed = await reading("자정 직전에 남긴 기록", "2026-01-02");
+    await db.query("update public.reading_logs set created_at='2026-02-01 15:00:00+00' where id=$1", [pending]);
+    await db.query("update public.reading_logs set created_at='2026-02-01 14:59:59+00' where id=$1", [confirmed]);
+    await actor(t);
+    await rpc("hub_command", ["reading_verify", { id: confirmed }, randomUUID()]);
+    const filtered = (from: string, basis: string, review: string) =>
+      rpc("record_search_filtered", ["reading", c, null, "", from, from, "", 1, basis, review]);
+    expect((await filtered("2026-01-02", "read", "pending")).rows.map((row: { id: string }) => row.id)).toEqual([pending]);
+    expect((await filtered("2026-02-02", "created", "pending")).rows.map((row: { id: string }) => row.id)).toEqual([pending]);
+    expect((await filtered("2026-02-01", "created", "confirmed")).rows.map((row: { id: string }) => row.id)).toEqual([confirmed]);
+    expect((await filtered("2026-02-01", "created", "pending")).total).toBe(0);
+  });
   it("reports only the caller's export usage and releases failed artifacts without deleting source records",async()=>{
     const original=await reading();await actor(t);
     const batch=await rpc("create_export_batch",["사용량","reading","csv",false,c,null,null,"all",randomUUID()]);

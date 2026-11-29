@@ -64,7 +64,7 @@ try {
     const lastSuccessAt = delivery.notifiedAt ?? previous?.lastSuccessAt ?? previous?.notifiedAt ?? null;
     let delivered = false;
     try {
-      await reportDelivery(directory, key, agent, { ...delivery, notifiedAt: lastSuccessAt, schedule });
+      await reportDelivery(directory, key, agent, { ...delivery, notifiedAt: lastSuccessAt, schedule, recovery });
       delivered = true;
     } catch {}
     fs.writeFileSync(

@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { PersonalDraftVault } from "../src/lib/personal-draft-vault";
+import { PersonalDraftVault, personalReceiptScope } from "../src/lib/personal-draft-vault";
 const owner = "10000000-0000-4000-8000-000000000001",
   other = "10000000-0000-4000-8000-000000000002",
   pass = "isolated-bookforest-passphrase-2026";
@@ -22,6 +22,21 @@ class MemoryStore {
   }
 }
 const locks = async <T>(_name: string, fn: () => Promise<T>) => fn();
+it("keeps encrypted submission checks in their own slot and locks them on a reopened tab", async () => {
+  const store = new MemoryStore(), first = new PersonalDraftVault(store, locks);
+  await first.configure(owner, pass, pass);
+  for (let index = 0; index < 10; index++)
+    await first.save(owner, "writing", { index }, { body: "작성 중" }, null);
+  const requestId = crypto.randomUUID();
+  await first.save(owner, personalReceiptScope, {}, { items: [{ requestId }] }, null);
+  expect([...store.values.values()].join("")).not.toContain(requestId);
+  const reopened = new PersonalDraftVault(store, locks);
+  await expect(reopened.load(owner, personalReceiptScope, {})).rejects.toThrow("LOCAL_VAULT_LOCKED");
+  await reopened.unlock(owner, pass);
+  expect((await reopened.load(owner, personalReceiptScope, {}))?.payload.items).toEqual([{ requestId }]);
+  await reopened.forget(owner);
+  expect(store.length).toBe(0);
+});
 it("persists ciphertext without passphrases or writing, and requires unlocking after reopening", async () => {
   const store = new MemoryStore(),
     v = new PersonalDraftVault(store, locks);

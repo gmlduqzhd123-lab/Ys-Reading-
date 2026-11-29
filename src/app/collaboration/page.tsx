@@ -4,7 +4,6 @@ import { z } from "zod";
 import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import type { CollaborationState } from "@/lib/collaboration";
-import type { ReviewState } from "@/lib/learning-queues";
 import { loadReviewQueue } from "@/lib/learning-queues-server";
 import { CollaborationPanel } from "@/components/collaboration-panel";
 import { ReviewQueue } from "@/components/participation/review-queue";
@@ -39,12 +38,7 @@ export default async function CollaborationPage({
   if (r.error) throw Error("현재 담당 학급을 확인해 주세요.");
   const state = r.data as CollaborationState,
     cls = state.classes.find((x) => x.id === selected);
-  let review: ReviewState | null = null;
-  if (cls?.review) {
-    try {
-      review = await loadReviewQueue(cls.id, params.reviewKind, Number(params.reviewPage ?? 1), params);
-    } catch { /* The classroom menu remains available if review access changed. */ }
-  }
+  const review = cls?.review ? await loadReviewQueue(cls.id, params.reviewKind, Number(params.reviewPage ?? 1), params) : null;
   let records: {
     id: string;
     title: string;

@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { BookOpen, Feather, Sprout } from "lucide-react";
 import type { TodayState, TodayTask } from "@/lib/learning-queues";
 import { recordDetailHref } from "@/lib/classroom-insights";
@@ -15,6 +16,7 @@ const labels: Record<string, string> = {
   completed: "완성한 작품 보기",
 };
 const minutes = { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false } as const;
+const receiptLabels = { submitted: "선생님 확인 대기", revision_requested: "고쳐쓰기 피드백", completed: "작품 완료" };
 function TaskReceipt({ task, from }: { task: TodayTask; from: string }) {
   const receipt = task.receipt;
   if (!receipt) return null;
@@ -43,6 +45,7 @@ export function Today({
   classroom: string;
   owner: string;
 }) {
+  const router = useRouter();
   const from = hubHref("today", classroom, { todayPage: state.page });
   const active = classes.some((c) => c.term_state !== "archived"),
     next = state.page === 1
@@ -61,6 +64,11 @@ export function Today({
       </div>
       <PendingReceipts key={owner + ":" + classroom} owner={owner} classroom={classroom}
         classes={classes} tasks={state.tasks} next={next} from={from} />
+      {state.recentReceipts === null && <section className="panel" aria-labelledby="today-receipts-heading">
+        <h2 id="today-receipts-heading">최근 글쓰기 접수</h2>
+        <p role="status">최근 접수 기록을 불러오지 못했어요.</p>
+        <button type="button" className="button button-outline" onClick={() => router.refresh()}>최근 접수 다시 불러오기</button>
+      </section>}
       {next && (
         <section className="panel today-next" aria-labelledby="today-next-title">
           <div>
@@ -81,6 +89,18 @@ export function Today({
           </Link>
         </section>
       )}
+      {!!state.recentReceipts?.length && <section className="panel" aria-labelledby="today-receipts-heading">
+        <h2 id="today-receipts-heading">최근 글쓰기 접수</h2>
+        <ul>
+          {state.recentReceipts.map(receipt => <li key={receipt.id}>
+            <Link className="text-link" href={recordDetailHref({
+              kind: "writing", id: receipt.id, classroom_id: receipt.assignments.classroom_id,
+            }, from)} prefetch={false}>{receipt.assignments.title} · {receipt.version}번째 접수</Link>
+            {" · "}<time dateTime={receipt.created_at}>{formatKoreanDate(receipt.created_at, minutes)}</time>
+            {" · "}{receiptLabels[receipt.status]}
+          </li>)}
+        </ul>
+      </section>}
       <div className="today-actions">
         <Link
           href={withClassroom(active ? "/hub?tab=reading#reading-editor" : "/hub?tab=terms", classroom)}

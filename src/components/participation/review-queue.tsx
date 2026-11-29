@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { Classroom } from "@/lib/data";
-import { reviewBatchDraftContext, reviewFilters, type ReviewFilters, type ReviewState } from "@/lib/learning-queues";
+import { reviewBatchDraftContext, reviewFilters, type ReviewDraftTarget, type ReviewFilters, type ReviewState } from "@/lib/learning-queues";
 import { feedbackStarters } from "@/lib/participation";
 import { Field } from "@/components/hub/shared";
 import { useTeacherWorkDraft, TeacherWorkDraftNotice } from "@/components/teacher-work-draft";
 import { ParticipationForm, TextArea, value } from "./form";
 import { ReviewHistory } from "./review-history";
 import { RecordText, RecordTextContent, type RecordTextData } from "./record-text";
+import { LearningReadIssue } from "./learning-read-issue";
 
 type ReviewMode = "one" | "batch";
 
@@ -30,8 +31,11 @@ export function ReviewQueue({
 }) {
   const router = useRouter();
   const params = useSearchParams();
-  const { kind, rows, page, filters } = state;
-  const classId = state.classroom ?? "";
+  const [lastLoaded, setLastLoaded] = useState(state);
+  if (state.issue !== "unavailable" && lastLoaded !== state) setLastLoaded(state);
+  const surface = state.issue === "unavailable" ? lastLoaded : state;
+  const { kind, rows, page, filters } = surface;
+  const classId = surface.classroom ?? "";
   const href = (reviewKind = kind, classroom = classId, reviewPage = page, next: ReviewFilters = filters) => {
     const query = new URLSearchParams({ reviewKind, classroom, reviewPage: String(reviewPage) });
     if (next.student) query.set("reviewStudent", next.student);
@@ -50,7 +54,9 @@ export function ReviewQueue({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [handled, setHandled] = useState<string[]>([]);
   const [body, setBody] = useState("");
-  const [omittedOnRestore, setOmittedOnRestore] = useState(0);
+  const [targets, setTargets] = useState<string[] | null>(null);
+  const [targetError, setTargetError] = useState(false);
+  const [targetResult, setTargetResult] = useState<ReviewDraftTarget[]>([]);
   const [decision, setDecision] = useState("completed");
   const [notice, setNotice] = useState("");
   const [nextRecord, setNextRecord] = useState<string>();
@@ -59,8 +65,11 @@ export function ReviewQueue({
   const detailRef = useRef<HTMLHeadingElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const queue = rows.filter(row => !handled.includes(row.id));
+  const offPage = targetResult.flatMap(item => item.state === "pending" &&
+    selected.includes(item.id) && !queue.some(row => row.id === item.id) ? [item.row] : []);
+  const reviewable = [...queue, ...offPage];
   const current = mode === "one" ? queue.find(row => row.id === currentId) ?? pendingReview?.record : undefined;
-  const batchDraft = reviewBatchDraftContext(state.classroom, kind, page, filters);
+  const batchDraft = reviewBatchDraftContext(surface.classroom, kind, page, filters);
 
   const draft = useTeacherWorkDraft({
     owner,
@@ -73,25 +82,47 @@ export function ReviewQueue({
     enabled: selected.length > 0,
     apply: payload => {
       const ids = Array.isArray(payload.selected) ? payload.selected.filter((id): id is string => typeof id === "string") : [];
-      const remaining = ids.filter(id => current ? current.id === id : queue.some(row => row.id === id));
-      const omitted = ids.length - remaining.length;
+      const requested = current ? ids.filter(id => current.id === id) : ids;
       if (!current && ids.length) {
         setMode("batch");
         selectRecord(undefined);
       }
       const restored = {
-        selected: remaining,
+        selected: requested,
         body: typeof payload.body === "string" ? payload.body : "",
         decision: payload.decision === "revision_requested" ? "revision_requested" : "completed",
       };
-      setSelected(remaining);
-      setRead(new Set());
+      setSelected(requested);
       setBody(restored.body);
       setDecision(restored.decision);
-      setOmittedOnRestore(omitted);
-      if (omitted) return restored;
+      checkTargets(requested);
+      if (ids.length) return restored;
     },
   });
+
+  useEffect(() => {
+    if (!targets?.length) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ kind, classroom: classId });
+    targets.forEach(id => query.append("id", id));
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+    void (async () => {
+      try {
+        const response = await fetch("/api/review-draft-targets?" + query, {
+          cache: "no-store", headers: { "x-bookforest-actor": owner }, signal,
+        });
+        if (!response.ok) throw Error();
+        const items = await response.json() as ReviewDraftTarget[];
+        if (controller.signal.aborted) return;
+        setTargetResult(items);
+        setSelected(items.filter(item => item.state === "pending").map(item => item.id));
+        setTargets(null);
+      } catch {
+        if (!controller.signal.aborted) setTargetError(true);
+      }
+    })();
+    return () => controller.abort();
+  }, [targets, owner, classId, kind]);
 
   useEffect(() => {
     if (currentId) detailRef.current?.focus();
@@ -101,6 +132,13 @@ export function ReviewQueue({
     if (notice) resultRef.current?.focus();
   }, [notice, nextRecord]);
 
+  function checkTargets(ids: string[]) {
+    setTargets(ids.length ? [...new Set(ids)] : null);
+    setTargetError(false);
+    setTargetResult([]);
+    setRead(new Set());
+  }
+
   function resetInput() {
     setSelected([]);
     setRead(new Set());
@@ -108,7 +146,7 @@ export function ReviewQueue({
     setExpanded(new Set());
     setBody("");
     setDecision("completed");
-    setOmittedOnRestore(0);
+    checkTargets([]);
   }
 
   function selectRecord(id: string | undefined) {
@@ -179,9 +217,26 @@ export function ReviewQueue({
   );
 
   const isBatch = mode === "batch";
-  const restoreNotice = omittedOnRestore > 0 && (
+  const targetNotices = [
+    { state: "processed", label: "이미 검토를 마친 기록" },
+    { state: "superseded", label: "새 제출판이 있는 기록" },
+    { state: "unavailable", label: "현재 검토할 수 없는 기록" },
+  ].flatMap(({ state, label }) => {
+    const count = targetResult.filter(item => item.state === state).length;
+    return count ? [label + " " + count + "건"] : [];
+  });
+  const restoreNotice = targets ? (
+    <div className="notice" role={targetError ? "alert" : "status"}>
+      {targetError ? <>
+        <p>저장한 검토 대상의 상태를 확인하지 못했어요. 피드백 문구는 유지돼요.</p>
+        <button type="button" className="button button-outline" onClick={() => checkTargets(targets)}>
+          검토 대상 다시 확인
+        </button>
+      </> : <p>저장한 검토 대상의 현재 상태를 확인하고 있어요.</p>}
+    </div>
+  ) : targetNotices.length > 0 && (
     <p className="notice" role="status">
-      현재 목록에서 빠진 {omittedOnRestore}건을 제외했어요. 남은 기록은 읽고 다시 확인해 주세요.
+      {targetNotices.join(" · ")}을 제외했어요. 남은 기록을 읽고 다시 확인해 주세요.
     </p>
   );
   const controls = selected.length > 0 && (
@@ -193,8 +248,9 @@ export function ReviewQueue({
         label={kind === "reading" ? "읽은 기록 확인·보상 반영"
           : isBatch ? "선택한 최신 글 검토 완료"
           : decision === "revision_requested" ? "고쳐쓰기 피드백 보내기" : "이 글 확인 완료"}
-        disabled={draft.blocked || selected.some(id => !read.has(id) || !readyToRead(id) || !queue.some(row => row.id === id))}
+        disabled={draft.blocked || !!targets || selected.some(id => !read.has(id) || !readyToRead(id) || !reviewable.some(row => row.id === id))}
         onBusyChange={busy => setPendingReview(busy ? { record: current } : null)}
+        onReviewChanged={() => checkTargets(selected)}
         onSuccess={async () => {
           await draft.clear();
           const action = kind === "reading" ? "독서 기록 확인을 마쳤어요."
@@ -257,11 +313,18 @@ export function ReviewQueue({
       {kind === "writing" && <ReviewHistory submission={current.id} />}
       <label className="hub-check">
         <input type="checkbox" checked={selected.includes(current.id) && read.has(current.id)}
-          disabled={sending || draft.blocked || !readyToRead(current.id)}
+          disabled={sending || !!targets || draft.blocked || !readyToRead(current.id)}
           onChange={event => markRead(current.id, event.target.checked)} />
         이 기록을 읽고 확인했어요
       </label>
       {controls}
+    </section>
+  );
+
+  if (state.issue) return (
+    <section className="review-queue" data-hub-dirty={draft.unsaved || sending}>
+      <h2>학생 기록 확인</h2>
+      <LearningReadIssue issue={state.issue} resource="검토함" />
     </section>
   );
 
@@ -377,9 +440,10 @@ export function ReviewQueue({
       {!queue.length && <p className="hub-empty">{filterActive ? "이 조건에 맞는 검토 기록이 없어요." : "현재 묶음에 확인할 기록이 없어요."}</p>}
       {isBatch ? (
         <>
-          {queue.length > 0 && <p className="form-help">기록을 펼쳐 읽고 표시하면 한 번에 20건까지 처리할 수 있어요.</p>}
-          {queue.map(row => (
+          {reviewable.length > 0 && <p className="form-help">기록을 펼쳐 읽고 표시하면 한 번에 20건까지 처리할 수 있어요.</p>}
+          {reviewable.map(row => (
             <article key={row.id} className="review-card">
+              {offPage.some(item => item.id === row.id) && <p className="form-help">다른 묶음에서 복원한 기록</p>}
               <details id={"review-" + row.id} onToggle={event => updateMembership(setExpanded, row.id, event.currentTarget.open)}>
                 <summary>{recordTitle(row)}</summary>
                 {expanded.has(row.id) && <>
@@ -389,10 +453,12 @@ export function ReviewQueue({
               </details>
               <label className="hub-check">
                 <input type="checkbox" checked={selected.includes(row.id) && read.has(row.id)}
-                  disabled={sending || draft.blocked || !readyToRead(row.id) || (!selected.includes(row.id) && selected.length >= 20)}
+                  disabled={sending || !!targets || draft.blocked || !readyToRead(row.id) || (!selected.includes(row.id) && selected.length >= 20)}
                   onChange={event => markRead(row.id, event.target.checked)} />
                 이 기록을 읽고 확인했어요
               </label>
+              {offPage.some(item => item.id === row.id) && <button type="button" className="button button-outline"
+                disabled={sending || !!targets || draft.blocked} onClick={() => markRead(row.id, false)}>이 기록 선택 해제</button>}
             </article>
           ))}
           {paging}

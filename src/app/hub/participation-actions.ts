@@ -23,6 +23,9 @@ export async function participationCommand(input: unknown) {
       data: data as Record<string, unknown>,
     };
   } catch (error) {
-    return { ok: false, message: participationError(error), data: null };
+    const code = (error as { message?: string } | null)?.message;
+    const reviewChanged = code === "BF_ALREADY_REVIEWED" || code === "BF_STALE_SUBMISSION" ||
+      code === "BF_INVALID_TRANSITION" || code === "BF_FORBIDDEN";
+    return { ok: false, message: participationError(error), data: null, reviewChanged };
   }
 }

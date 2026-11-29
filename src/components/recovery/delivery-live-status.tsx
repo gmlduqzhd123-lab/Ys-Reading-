@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { DeliveryHealth } from "@/lib/delivery-health";
+import type { DeliveryHealth, DeliveryRecovery } from "@/lib/delivery-health";
 import { formatOperationsDate } from "@/lib/operations";
 import { deliveryLabels, scheduleDelayMinutes } from "../../../scripts/lib/delivery-monitor.mjs";
 
@@ -14,6 +14,16 @@ const pollable = new Set([
   "GITHUB_CHECK_RUNNING", "GITHUB_CHECK_DELAYED", "GITHUB_NOTIFY_FAILED",
   "GITHUB_STATUS_UNAVAILABLE", "GITHUB_RATE_LIMITED", "DELIVERY_MONITOR_STALE",
 ]);
+const recoveryLabels: Record<DeliveryRecovery["phase"], string> = {
+  requesting: "실행 요청 준비",
+  requested: "실행 요청 접수",
+  uncertain: "실행 요청 응답 확인 필요",
+  running: "GitHub에서 실행 중",
+  confirmed: "보완 점검 성공",
+  failed: "보완 점검 실패",
+  rejected: "실행 요청 거절",
+  authorization_unavailable: "운영 PC의 GitHub 인증 확인 필요",
+};
 
 function intervalLabel(minutes: number) {
   if (minutes < 60) return `${minutes}분`;
@@ -72,6 +82,7 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     return () => { controller.abort(); clearTimeout(timer); };
   }, [checkKey, deliveryPolling, schedulePolling, running, runId]);
   const lastSuccess = state?.lastSuccessAt ?? state?.notifiedAt;
+  const recovery = state?.recovery;
   return <>
     <p role="status">
       {refreshError ? "이번 조회가 지연됐어요. 마지막 성공을 유지하고 다시 확인합니다."
@@ -97,5 +108,17 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     {typeof state?.schedule?.gapMinutes === "number" && (
       <p>최근 두 예약 실행의 간격 · {intervalLabel(state.schedule.gapMinutes)} · 설정 20분</p>
     )}
+    <div className="notice">
+      <p><strong>운영 PC의 최근 보완 점검</strong></p>
+      {recovery ? <>
+        <p>{recoveryLabels[recovery.phase]} · 요청 {formatOperationsDate(recovery.requestedAt)}</p>
+        <p>{recovery.checkedAt ? "결과 확인 " + formatOperationsDate(recovery.checkedAt) : "GitHub 실행 결과 확인 전"}
+          {Number.isSafeInteger(recovery.runId) && <>
+            {" · "}<a className="text-link"
+              href={"https://github.com/gmlduqzhd123-lab/Ys-Reading-/actions/runs/" + recovery.runId}>실행 기록 보기</a>
+          </>}
+        </p>
+      </> : <p>아직 보완 점검 보고를 받지 못했어요.</p>}
+    </div>
   </>;
 }

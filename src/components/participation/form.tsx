@@ -16,6 +16,7 @@ export function ParticipationForm({
   label = "저장하기",
   onSuccess,
   onBusyChange,
+  onReviewChanged,
   disabled=false,
 }: {
   command: (typeof participationCommands)[number];
@@ -24,6 +25,7 @@ export function ParticipationForm({
   label?: string;
   onSuccess?: (data: Record<string, unknown>) => void | Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+  onReviewChanged?: () => void;
   disabled?:boolean;
 }) {
   const router = useRouter(),
@@ -69,6 +71,9 @@ export function ParticipationForm({
               setDirty(false);
               await onSuccess?.(result.data ?? {});
               router.refresh();
+            } else if (result.reviewChanged && onReviewChanged) {
+              key.current = null;
+              onReviewChanged();
             }
           } catch {
             setOk(false);

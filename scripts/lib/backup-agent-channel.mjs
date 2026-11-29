@@ -81,10 +81,18 @@ export async function reportDelivery(directory, key, agent, result) {
     notifiedAt: result.notifiedAt,
     code: result.code === "GITHUB_RATE_LIMITED" ? "GITHUB_STATUS_UNAVAILABLE" : result.code,
   };
-  const send = async (schedule) => {
-    const payload = JSON.stringify(schedule ? { ...observation, schedule: {
-      startedAt: schedule.startedAt, gapMinutes: schedule.gapMinutes,
-    } } : observation);
+  const recovery = result.recovery && {
+    phase: result.recovery.phase,
+    requestedAt: result.recovery.requestedAt,
+    checkedAt: result.recovery.checkedAt ?? null,
+    runId: result.recovery.runId ?? null,
+  };
+  const send = async (schedule, recoveryState) => {
+    const payload = JSON.stringify({
+      ...observation,
+      ...(schedule ? { schedule: { startedAt: schedule.startedAt, gapMinutes: schedule.gapMinutes } } : {}),
+      ...(recoveryState ? { recovery: recoveryState } : {}),
+    });
     const signature = createHmac("sha256", Buffer.from(agent.secret, "hex")).update(payload).digest("hex");
     const response = await fetch(agent.url + "/rest/v1/rpc/delivery_agent_report", {
       method: "POST",
@@ -95,7 +103,10 @@ export async function reportDelivery(directory, key, agent, result) {
     const reply = await response.json().catch(() => null);
     return { accepted: response.ok && reply?.accepted === true, rejectedFormat: response.status === 400 && reply?.message === "BF_INVALID_INPUT" };
   };
-  const report = await send(result.schedule);
-  if (!report.accepted && !(result.schedule && report.rejectedFormat && (await send(null)).accepted))
-    throw Error("DELIVERY_REPORT_UNAVAILABLE");
+  let report = await send(result.schedule, recovery);
+  if (!report.accepted && report.rejectedFormat && recovery)
+    report = await send(result.schedule, null);
+  if (!report.accepted && report.rejectedFormat && result.schedule)
+    report = await send(null, null);
+  if (!report.accepted) throw Error("DELIVERY_REPORT_UNAVAILABLE");
 }

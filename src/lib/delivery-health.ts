@@ -1,6 +1,12 @@
 import "server-only";
 import { getSupabaseConfig } from "./supabase/config";
 import { githubScheduleStatus, probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
+export type DeliveryRecovery = {
+  phase: "requesting" | "requested" | "uncertain" | "running" | "confirmed" | "failed" | "rejected" | "authorization_unavailable";
+  requestedAt: string;
+  checkedAt: string | null;
+  runId: number | null;
+};
 export interface DeliveryHealth {
   configured: boolean;
   healthy: boolean;
@@ -14,6 +20,7 @@ export interface DeliveryHealth {
   schedule?: Awaited<ReturnType<typeof probeGithubSchedule>>;
   scheduleStatus?: ReturnType<typeof githubScheduleStatus>;
   scheduleSource?: "operator-pc" | "server-github" | null;
+  recovery?: DeliveryRecovery | null;
   source: "operator-pc" | "server-github";
 }
 export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealth> {
@@ -91,6 +98,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     observedAt: new Date(now).toISOString(),
     notifiedAt: previousRun ? null : result.notifiedAt,
     lastSuccessAt,
+    recovery: local?.recovery ?? null,
     ...schedule,
     ...(refreshCode ? { refreshCode } : {}),
     runId: knownRun ? Math.max(knownRun, result.runId ?? 0) : result.runId,

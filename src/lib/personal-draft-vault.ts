@@ -9,6 +9,7 @@ export type PersonalDraft = {
   payload: Record<string, unknown>;
   savedAt: number;
 };
+export const personalReceiptScope = "submission-receipts";
 const prefix = "bookforest.personal.v1:",
   encoder = new TextEncoder(),
   day = 86400000;
@@ -50,6 +51,9 @@ export class PersonalDraftVault {
   private owner(owner: string) {
     if (!/^[a-f0-9-]{36}$/i.test(owner)) throw Error("LOCAL_OWNER_INVALID");
     return prefix + owner + ":";
+  }
+  private bucket(owner: string, scope: string) {
+    return this.owner(owner) + (scope === personalReceiptScope ? "receipt:" : "draft:");
   }
   configured(owner: string) {
     return !!this.store.getItem(this.owner(owner) + "config");
@@ -194,8 +198,7 @@ export class PersonalDraftVault {
       encoder.encode(stable({ scope, context })),
     );
     return (
-      this.owner(owner) +
-      "draft:" +
+      this.bucket(owner, scope) +
       Array.from(new Uint8Array(hash), (x) =>
         x.toString(16).padStart(2, "0"),
       ).join("")
@@ -267,9 +270,10 @@ export class PersonalDraftVault {
       let size = 0,
         count = 0;
       const stale: string[] = [];
+      const bucket = this.bucket(owner, scope);
       for (let i = 0; i < this.store.length; i++) {
         const k = this.store.key(i);
-        if (!k?.startsWith(this.owner(owner) + "draft:") || k === name)
+        if (!k?.startsWith(bucket) || k === name)
           continue;
         const r = this.store.getItem(k);
         if (!r) continue;

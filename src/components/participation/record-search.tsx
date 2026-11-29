@@ -1,4 +1,6 @@
 "use client";
+
+import { LearningReadIssue } from "./learning-read-issue";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -52,6 +54,7 @@ export function RecordSearch({
   teacher,
   owner,
   error,
+  issue,
   fieldErrors = {},
 }: {
   data: SearchResult | null;
@@ -60,10 +63,13 @@ export function RecordSearch({
   teacher: boolean;
   owner: string;
   error?: string;
+  issue?: import("@/lib/learning-queues").LearningReadIssue;
   fieldErrors?: SearchFieldErrors;
 }) {
   const [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
+  const [chosenKind, setChosenKind] = useState(filters.kind);
+  useEffect(() => setChosenKind(filters.kind), [filters.kind]);
   const [selection, setSelection] = useState<SearchSelection | null>(null);
   const [restoreState, setRestoreState] = useState<"loading" | "ready" | "error">("loading");
   const [restoreAttempt, setRestoreAttempt] = useState(0);
@@ -206,7 +212,7 @@ export function RecordSearch({
         <input type="hidden" name="classroom" value={filters.classroom} />
         <label className="field">
           <span id="search-kind-label">기록 종류</span>
-          <select name="kind" defaultValue={filters.kind} {...invalid("kind")}>
+          <select name="kind" value={chosenKind} onChange={event => setChosenKind(event.target.value as SearchFilters["kind"])} {...invalid("kind")}>
             <option value="">모두</option>
             <option value="reading">독서 기록</option>
             <option value="writing">제출한 글 · 모든 버전</option>
@@ -225,6 +231,25 @@ export function RecordSearch({
           />
           {showError("q")}
         </label>
+        {chosenKind === "reading" && <>
+          <label className="field">
+            <span id="search-dateBasis-label">독서 날짜 기준</span>
+            <select name="dateBasis" defaultValue={filters.dateBasis} {...invalid("dateBasis")}>
+              <option value="read">읽은 날</option>
+              <option value="created">기록한 날</option>
+            </select>
+            {showError("dateBasis")}
+          </label>
+          <label className="field">
+            <span id="search-review-label">교사 확인 상태</span>
+            <select name="review" defaultValue={filters.review} {...invalid("review")}>
+              <option value="">모든 확인 상태</option>
+              <option value="pending">완독 · 교사 확인 대기</option>
+              <option value="confirmed">교사 확인 완료</option>
+            </select>
+            {showError("review")}
+          </label>
+        </>}
         <label className="field">
           <span id="search-from-label">시작 날짜</span>
           <input name="from" type="date" defaultValue={filters.from} {...invalid("from")} />
@@ -259,7 +284,7 @@ export function RecordSearch({
         )}
         <div className="button-row">
           <button className="button button-primary">기록 찾기</button>
-          <Link className="button button-outline" href={searchHref(filters, { q: "", from: "", to: "", kind: "", status: "", student: "", page: 1 })}>
+          <Link className="button button-outline" href={searchHref(filters, { q: "", from: "", to: "", kind: "", status: "", student: "", dateBasis: "read", review: "", page: 1 })}>
             조건 초기화
           </Link>
         </div>
@@ -269,6 +294,7 @@ export function RecordSearch({
           {error}
         </p>
       )}
+      {issue && <LearningReadIssue issue={issue} resource="검색 결과" />}
       {message && (
         <p role="status" className="notice">
           {message}

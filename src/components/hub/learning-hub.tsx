@@ -55,6 +55,7 @@ export function LearningHub({
   handovers,
   overview,
   search,
+  searchIssue,
   filters,
   searchError,
   searchFieldErrors,
@@ -75,6 +76,7 @@ export function LearningHub({
   handovers?: HandoverState | null;
   overview?: ClassOverview | null;
   search?: SearchResult | null;
+  searchIssue?: import("@/lib/learning-queues").LearningReadIssue;
   filters: SearchFilters;
   searchError?: string;
   searchFieldErrors?: import("@/lib/classroom-insights").SearchFieldErrors;
@@ -323,6 +325,7 @@ export function LearningHub({
                   data={search ?? null}
                   filters={filters}
                   error={searchError}
+                  issue={searchIssue}
                   fieldErrors={searchFieldErrors}
                   classes={data.classes}
                   teacher={teacher}

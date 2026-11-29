@@ -45,7 +45,7 @@ jobs:
       - name: Inspect synthetic mobile failure context
         if: failure() && steps.mobile.outcome == 'failure'
         run: node scripts/ci-failure-context.mjs
-      - name: Verify 90 concurrent student flows across three classes
+      - name: Verify 90 student flows and concurrent teacher reads against 30,000 submissions
         id: load
         if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         run: npx tsx scripts/ci-concurrency.ts

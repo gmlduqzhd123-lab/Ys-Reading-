@@ -171,7 +171,8 @@ export default async function HubPage({
         reviewQueue={reviewQueue}
         handovers={handovers}
         overview={overview}
-        search={search}
+        search={search?.data}
+        searchIssue={search?.issue}
         filters={filters}
         growth={growth}
         terms={terms}

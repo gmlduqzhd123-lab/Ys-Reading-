@@ -9,6 +9,9 @@ import type { Classroom } from "@/lib/data";
 import { withClassroom } from "@/lib/hub-navigation";
 import type { TodayTask } from "@/lib/learning-queues";
 import { formatKoreanDate } from "@/lib/rules";
+import { PersonalDraftAccess } from "@/components/personal-draft";
+import { getPersonalDraftVault, personalDraftEvent } from "@/lib/personal-draft-vault";
+import { readPersonalSubmissionChecks, savePersonalSubmissionCheck, type PersonalSubmissionCheck } from "@/lib/personal-submission-receipts";
 import {
   fetchSubmissionReceipt, readPendingSubmission, submissionRecoveryKey, type PendingSubmission,
 } from "@/lib/submission-recovery";
@@ -25,30 +28,52 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
 }) {
   const router = useRouter();
   const [items, setItems] = useState<Item[]>([]);
+  const [personal, setPersonal] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [notice, setNotice] = useState<{ message: string; href?: string }>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    try {
-      const prefix = submissionRecoveryKey(owner, "");
-      const visible = new Map((next ? [next, ...tasks] : tasks).map(task => [task.id, task]));
-      const permitted = new Map(classes.map(item => [item.id, item.name]));
-      const found = Object.keys(sessionStorage).flatMap(key => {
-        if (!key.startsWith(prefix)) return [];
-        const assignment = z.uuid().safeParse(key.slice(prefix.length));
-        const marker = readPendingSubmission(sessionStorage.getItem(key));
-        if (!assignment.success || !marker) return [];
-        const task = visible.get(assignment.data);
+    let generation = 0;
+    const prefix = submissionRecoveryKey(owner, "");
+    const visible = new Map((next ? [next, ...tasks] : tasks).map(task => [task.id, task]));
+    const permitted = new Map(classes.map(item => [item.id, item.name]));
+    async function refresh() {
+      const current = ++generation;
+      let device: PersonalSubmissionCheck[] = [];
+      let tab: PersonalSubmissionCheck[] = [];
+      try {
+        tab = Object.keys(sessionStorage).flatMap(key => {
+          if (!key.startsWith(prefix)) return [];
+          const assignment = z.uuid().safeParse(key.slice(prefix.length));
+          const marker = readPendingSubmission(sessionStorage.getItem(key));
+          return assignment.success && marker ? [{ assignment: assignment.data, marker }] : [];
+        });
+      } catch {}
+      try {
+        const vault = getPersonalDraftVault();
+        setPersonal(vault.configured(owner));
+        device = await readPersonalSubmissionChecks(owner);
+      } catch {}
+      if (current !== generation) return;
+      const unique = new Map([...device, ...tab].sort((a, b) => a.marker.savedAt - b.marker.savedAt)
+        .map(item => [item.assignment, item]));
+      const found = [...unique.values()].flatMap(({ assignment, marker }) => {
+        const task = visible.get(assignment);
         const scope = task?.classroom_id ?? marker.classroomId;
         if (scope && !permitted.has(scope) || classroom && classroom !== scope) return [];
         const title = task?.mission_snapshot.title || (scope ? permitted.get(scope) + " 글쓰기" : "이전에 시도한 글쓰기");
-        return [{ assignment: assignment.data, classroom: scope, title, marker }];
+        return [{ assignment, classroom: scope, title, marker }];
       });
       setItems(found.sort((a, b) => b.marker.savedAt - a.marker.savedAt));
-    } catch {
-      setItems([]);
     }
+    const update = () => void refresh();
+    update();
+    window.addEventListener(personalDraftEvent, update);
+    return () => {
+      generation++;
+      window.removeEventListener(personalDraftEvent, update);
+    };
   }, [owner, classroom, classes, tasks, next]);
 
   async function check(item: Item) {
@@ -69,6 +94,8 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
         if (readPendingSubmission(sessionStorage.getItem(key))?.requestId === item.marker.requestId)
           sessionStorage.removeItem(key);
       } catch {}
+      await savePersonalSubmissionCheck(owner, item.assignment, null, item.marker.requestId).catch(() => {});
+      if (controller.signal.aborted) return;
       setItems(items => items.filter(old => old.assignment !== item.assignment || old.marker.requestId !== item.marker.requestId));
       setNotice({
         message: `${receipt.version}번째 글의 접수를 확인했어요. ${formatKoreanDate(receipt.created_at)}`,
@@ -86,9 +113,13 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
     }
   }
 
-  if (!items.length && !notice) return null;
+  if (!items.length && !notice && !personal) return null;
   return <section className="panel" aria-label="글쓰기 접수 확인">
     {items.length > 0 && <h2>접수 확인이 필요한 글</h2>}
+    {personal && <>
+      <p>개인 기기에서 확인하지 못한 제출이 있다면 보관 암호로 다시 열 수 있어요.</p>
+      <PersonalDraftAccess owner={owner} />
+    </>}
     {items.map(item => <article className="today-task" key={item.assignment}>
       <p>{item.title}</p>
       <div className="button-row">

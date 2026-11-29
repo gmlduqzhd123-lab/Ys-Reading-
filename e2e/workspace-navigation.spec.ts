@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { Page } from "@playwright/test";
 import JSZip from "jszip";
 import { test, expect } from "./checked-test";
+import { watchBrowserErrors } from "./browser-errors";
 
 const fixture = JSON.parse(fs.readFileSync("e2e/.runtime/fixtures.json", "utf8"));
 
@@ -87,6 +88,13 @@ test("initial password setup returns to the original mission", async ({ page, ru
     "href", "/hub?tab=today&classroom=" + classroom,
   );
   runtimeCheck.phase("recover-written-submission-receipt");
+  const passphrase = "ci-only-receipt-vault-2026";
+  await page.getByText("개인 기기 암호화 초안 보관", { exact: true }).click();
+  await page.getByLabel("본인만 사용하는 개인 기기입니다", { exact: true }).check();
+  await page.getByLabel("기기 보관 암호", { exact: true }).fill(passphrase);
+  await page.getByLabel("기기 보관 암호 다시 입력", { exact: true }).fill(passphrase);
+  await page.getByRole("button", { name: "이 개인 기기에 암호화 보관 설정", exact: true }).click();
+  await expect(page.getByRole("button", { name: "기기 초안 보관 잠그기", exact: true })).toBeVisible();
   const title = "연결이 끊긴 뒤 확인한 책숲 글";
   const text = "선생님께 접수했는지 새로고침한 뒤에 확인하는 합성 글입니다.";
   await page.getByLabel("글 제목", { exact: true }).fill(title);
@@ -96,6 +104,29 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
   await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible({ timeout: 15000 });
   expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-reply:/api/submission-receipt").length)).toBe(1);
+  runtimeCheck.phase("recover-receipt-in-reopened-tab");
+  const reopened = await page.context().newPage();
+  const reopenedErrors = watchBrowserErrors(reopened);
+  await reopenedErrors.ready;
+  try {
+    await reopened.goto(new URL(today, page.url()).href);
+    expect(await reopened.evaluate(() => Object.keys(sessionStorage)
+      .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
+    const recent = reopened.getByRole("region", { name: "최근 글쓰기 접수", exact: true });
+    await expect(recent.getByRole("link", { name: /1번째 접수/ })).toBeVisible();
+    await expect(recent.locator("time")).toBeVisible();
+    const deviceReceipt = reopened.getByRole("region", { name: "글쓰기 접수 확인", exact: true });
+    await expect(deviceReceipt.getByRole("button", { name: "접수 결과 확인", exact: true })).toHaveCount(0);
+    await deviceReceipt.getByText("개인 기기 암호화 초안 보관", { exact: true }).click();
+    await deviceReceipt.getByLabel("본인만 사용하는 개인 기기입니다", { exact: true }).check();
+    await deviceReceipt.getByLabel("기기 보관 암호", { exact: true }).fill(passphrase);
+    await deviceReceipt.getByRole("button", { name: "기기 초안 보관 열기", exact: true }).click();
+    await deviceReceipt.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
+    await expect(deviceReceipt.getByText(/1번째 글의 접수를 확인했어요/)).toBeVisible();
+    reopenedErrors();
+  } finally {
+    await reopened.close();
+  }
   await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
   await expect(page).toHaveURL(new URL(today, page.url()).href);
   const pending = page.getByRole("region", { name: "글쓰기 접수 확인", exact: true });
@@ -246,6 +277,20 @@ test("filters the teacher queue and saves selected search records across pages",
     expect(xml).not.toContain(firstTitle + "<");
     expect(xml).toContain(secondTitle);
   }
+  runtimeCheck.phase("teacher-filters-recording-date-and-confirmation");
+  await page.getByLabel("기록 종류", { exact: true }).selectOption("reading");
+  await page.getByLabel("검색어", { exact: true }).fill("CI 다음 페이지 기록");
+  await page.getByLabel("독서 날짜 기준", { exact: true }).selectOption("created");
+  await page.getByLabel("시작 날짜", { exact: true }).fill("2023-01-02");
+  await page.getByLabel("끝 날짜", { exact: true }).fill("2023-01-02");
+  await page.getByRole("button", { name: "기록 찾기", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("dateBasis") === "created");
+  const backdated = page.locator("article.search-record").filter({ hasText: "CI 다음 페이지 기록" });
+  await expect(backdated.getByText(/읽은 날 2023년 1월 1일.*기록한 날 2023년 1월 2일/)).toBeVisible();
+  await page.getByLabel("교사 확인 상태", { exact: true }).selectOption("pending");
+  await page.getByRole("button", { name: "기록 찾기", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("review") === "pending");
+  await expect(backdated).toHaveCount(0);
 });
 
 test("quick reading needs an explicit classroom and invalid search keeps it", async ({ page, runtimeCheck }) => {

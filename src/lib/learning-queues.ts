@@ -20,7 +20,15 @@ export interface TodayState {
   pendingClasses: number;
   tasks: TodayTask[];
   nextTask?: TodayTask | null;
+  recentReceipts?: RecentReceipt[] | null;
 }
+export type RecentReceipt = {
+  id: string;
+  version: number;
+  created_at: string;
+  status: "submitted" | "revision_requested" | "completed";
+  assignments: { classroom_id: string; title: string };
+};
 export type ReviewFilters = {
   student: string;
   mission: string;
@@ -50,6 +58,8 @@ export function reviewBatchDraftContext(classroom: string | null, kind: ReviewSt
   };
 }
 
+export type LearningReadIssue = "access" | "unavailable";
+
 export interface ReviewState {
   asOf: string;
   classroom: string | null;
@@ -57,6 +67,7 @@ export interface ReviewState {
   page: number;
   total: number;
   filters: ReviewFilters;
+  issue?: LearningReadIssue;
   totals: { writing: number; reading: number; revision: number };
   rows: {
     id: string;
@@ -71,3 +82,7 @@ export interface ReviewState {
   }[];
   presets: { id: string; title: string; body: string }[];
 }
+
+export type ReviewDraftTarget =
+  | { id: string; state: "pending"; row: ReviewState["rows"][number] }
+  | { id: string; state: "processed" | "superseded" | "unavailable" };

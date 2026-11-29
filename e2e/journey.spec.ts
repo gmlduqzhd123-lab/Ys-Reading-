@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createClient } from "@supabase/supabase-js";
 import { totp } from "./totp";
 import { watchBrowserErrors } from "./browser-errors";
@@ -108,9 +109,27 @@ test("feedback stays with its submission and the previous batch draft still open
     p_action: "get", p_scope: "review", p_context: { classroom, kind: "writing", record: first.id },
   });
   expect(pending.data?.payload?.body).toBe("CI 첫 글에 쓴 피드백");
+  // Move the still-valid selection onto page two of this isolated class.
+  expect(fixture.url).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):54321$/);
+  expect(first.id).toMatch(/^[a-f0-9-]{36}$/);
+  execFileSync("docker", ["exec", "-i", "supabase_db_bookforest", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"], {
+    input: `with source as (
+      select s.student_id,a.classroom_id,a.mission_id from public.submissions s
+      join public.assignments a on a.id=s.assignment_id where s.id='${first.id}'
+    ), added as (
+      insert into public.assignments(classroom_id,mission_id,mission_snapshot)
+      select classroom_id,mission_id,'{"title":"CI 다른 묶음 채우기"}' from source cross join generate_series(1,20)
+      returning id
+    )
+    insert into public.submissions(assignment_id,student_id,title,body,version,request_id,created_at)
+    select added.id,source.student_id,'CI 오래된 목록 항목','페이지 이동을 위한 합성 글입니다.',1,gen_random_uuid(),'2020-01-01'
+    from added cross join source;`,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   await page.goto(review);
+  await expect(page.getByRole("region", { name: "검토할 기록" }).getByRole("button", { name: new RegExp(first.title) })).toHaveCount(0);
   await restore.click();
-  await expect(page.getByText(/현재 목록에서 빠진 1건을 제외했어요/)).toBeVisible();
+  await expect(page.getByText(/이미 검토를 마친 기록 1건을 제외했어요/)).toBeVisible();
   await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
   await expect(page.getByRole("heading", { name: "선택한 1건 처리", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeDisabled();
@@ -119,6 +138,7 @@ test("feedback stays with its submission and the previous batch draft still open
   const original = JSON.parse(fs.readFileSync((await (await downloading).path())!, "utf8"));
   expect(original.payload).toMatchObject({ selected: [first.id, second.id], body: "CI 기존 일괄 검토 초안" });
   const recovered = page.locator("article.review-card").filter({ hasText: first.title });
+  await expect(recovered.getByText("다른 묶음에서 복원한 기록", { exact: true })).toBeVisible();
   await recovered.locator("summary").click();
   await recovered.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true }).check();
   await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeEnabled();

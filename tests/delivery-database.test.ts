@@ -111,3 +111,17 @@ it("accepts signed schedule evidence independently of notification and understan
   await send(payload({ sequence: 3 }));
   expect(await health()).toMatchObject({ code: "OK", schedule: null });
 });
+
+it("keeps the latest signed fallback observation when an older reporting client checks delivery", async () => {
+  const recovery = { phase: "confirmed", requestedAt: new Date(Date.now() - 2000).toISOString(),
+    checkedAt: new Date(Date.now() - 1000).toISOString(), runId: 456 };
+  await db.exec("set role anon");
+  await send(payload({ recovery }));
+  expect(await health()).toMatchObject({ code: "OK", runId: 123, recovery });
+  for (const bad of [{ ...recovery, runId: null }, { ...recovery, token: "extra" },
+    { ...recovery, checkedAt: "infinity" }, { ...recovery, requestedAt: new Date(Date.now() + 120000).toISOString() }]) {
+    expect(await forbidden(db, () => send(payload({ sequence: 2, recovery: bad })))).toContain("BF_INVALID_INPUT");
+  }
+  await send(payload({ sequence: 2 }));
+  expect((await health()).recovery).toEqual(recovery);
+});

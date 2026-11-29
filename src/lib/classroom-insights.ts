@@ -16,6 +16,8 @@ export const searchSchema = z
     q: z.string().trim().max(100).default(""),
     from: z.union([day, z.literal("")]).default(""),
     to: z.union([day, z.literal("")]).default(""),
+    dateBasis: z.enum(["read", "created"]).default("read"),
+    review: z.enum(["", "pending", "confirmed"]).default(""),
     status: z
       .enum([
         "",
@@ -31,6 +33,9 @@ export const searchSchema = z
   .refine((v) => !v.from || !v.to || v.from <= v.to, {
     path: ["to"],
     message: "시작 날짜는 끝 날짜보다 늦을 수 없어요.",
+  })
+  .refine(v => v.kind === "reading" || v.dateBasis === "read" && !v.review, {
+    path: ["kind"], message: "날짜 기준과 확인 상태를 적용하려면 독서 기록을 골라 주세요.",
   });
 export type SearchFilters = z.infer<typeof searchSchema>;
 const searchFieldMessages = {
@@ -38,6 +43,8 @@ const searchFieldMessages = {
   q: "검색어는 100자까지 입력할 수 있어요.",
   from: "유효한 시작 날짜를 입력해 주세요.",
   to: "유효한 끝 날짜를 입력해 주세요.",
+  dateBasis: "목록에서 독서 날짜 기준을 선택해 주세요.",
+  review: "목록에서 교사 확인 상태를 선택해 주세요.",
   status: "목록에서 상태를 선택해 주세요.",
 };
 export type SearchFieldErrors = Partial<Record<keyof typeof searchFieldMessages, string>>;
@@ -59,6 +66,8 @@ export function parseSearchForm(params: Record<string, unknown>) {
   }
   if (filters.from && filters.to && filters.from > filters.to)
     errors.to = "끝 날짜를 시작 날짜와 같거나 더 늦게 입력해 주세요.";
+  if (filters.kind !== "reading" && (filters.dateBasis !== "read" || filters.review))
+    errors.kind = "날짜 기준과 확인 상태를 적용하려면 독서 기록을 골라 주세요.";
   return { valid: false, filters, errors };
 }
 
@@ -153,7 +162,8 @@ export function searchHref(
 ) {
   const params = new URLSearchParams({ tab: "search" });
   for (const [k, v] of Object.entries({ ...filters, ...changes }))
-    if (v !== undefined && v !== null && (v !== "" || k === "classroom")) params.set(k, String(v));
+    if (v !== undefined && v !== null && (v !== "" || k === "classroom") && !(k === "dateBasis" && v === "read"))
+      params.set(k, String(v));
   return "/hub?" + params;
 }
 

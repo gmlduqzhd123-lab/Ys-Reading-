@@ -24,6 +24,7 @@ import { VersionComparison } from "@/components/writing-diff";
 import { MissionChoicePicker } from "@/components/participation/mission-choice";
 import { initialWritingState } from "@/lib/writing-state";
 import { fetchSubmissionReceipt, readPendingSubmission, submissionRecoveryKey, type PendingSubmission } from "@/lib/submission-recovery";
+import { readPersonalSubmissionChecks, savePersonalSubmissionCheck } from "@/lib/personal-submission-receipts";
 import { DraftRecovery } from "@/components/recovery/draft-recovery";
 import type { Assignment, DashboardData, Submission } from "@/lib/data";
 import {
@@ -146,7 +147,8 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
   const recoveryReloadRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestRef = useRef<{ payload: string; id: string } | null>(null);
-  const receiptKey = submissionRecoveryKey(data.profile.id, assignment.id);
+  const receiptOwner = data.profile.id;
+  const receiptKey = submissionRecoveryKey(receiptOwner, assignment.id);
   const canReadReceipt = data.profile.role === "student" && data.profile.consent_status === "verified";
 
   const storePending = useCallback((marker: PendingSubmission | null) => {
@@ -169,27 +171,37 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
         return;
       }
       storePending(null);
+      void savePersonalSubmissionCheck(receiptOwner, assignment.id, null, marker.requestId).catch(() => {});
       setReceiptCheck("idle");
       setSubmissionNotice(`${receipt.version}번째 글의 접수를 확인했어요. 제출 시각 · ${formatKoreanDate(receipt.created_at)}`);
       startTransition(() => router.refresh());
     } catch {
       if (mountedRef.current && !signal?.aborted) setReceiptCheck("offline");
     }
-  }, [assignment.id, data.profile.id, router, storePending]);
+  }, [assignment.id, data.profile.id, receiptOwner, router, storePending]);
 
   useEffect(() => {
     if (!canReadReceipt) return;
     const controller = new AbortController();
-    try {
-      const raw = sessionStorage.getItem(receiptKey);
-      const marker = readPendingSubmission(raw);
-      if (marker) {
-        setPending(marker);
+    void (async () => {
+      let marker: PendingSubmission | null = null;
+      try {
+        const raw = sessionStorage.getItem(receiptKey);
+        marker = readPendingSubmission(raw);
+        if (raw && !marker) sessionStorage.removeItem(receiptKey);
+      } catch {}
+      if (!marker) {
+        try {
+          marker = (await readPersonalSubmissionChecks(receiptOwner)).find(item => item.assignment === assignment.id)?.marker ?? null;
+        } catch {}
+      }
+      if (marker && !controller.signal.aborted && !submittingRef.current) {
+        storePending(marker);
         void checkReceipt(marker, controller.signal);
-      } else if (raw) sessionStorage.removeItem(receiptKey);
-    } catch {}
+      }
+    })();
     return () => controller.abort();
-  }, [canReadReceipt, checkReceipt, receiptKey]);
+  }, [assignment.id, canReadReceipt, checkReceipt, receiptKey, receiptOwner, storePending]);
 
   const archived =
     data.classes.find((c) => c.id === assignment.classroom_id)?.term_state ===
@@ -557,7 +569,9 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
         const id = pending?.revision === revisionRef.current ? pending.requestId : crypto.randomUUID();
         requestRef.current = { payload, id };
       }
-      storePending({ requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now(), classroomId: assignment.classroom_id });
+      const marker = { requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now(), classroomId: assignment.classroom_id };
+      storePending(marker);
+      await savePersonalSubmissionCheck(receiptOwner, assignment.id, marker).catch(() => {});
       const response = await fetch("/api/submission-receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-bookforest-actor": data.profile.id },
@@ -581,6 +595,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
       }
       setReceipt(result.data);
       storePending(null);
+      void savePersonalSubmissionCheck(receiptOwner, assignment.id, null, marker.requestId).catch(() => {});
       setSubmissionNotice(
         `${result.data.version}번째 글을 선생님께 제출했어요. 제출한 내용은 아래 기록에서 확인할 수 있어요.`,
       );

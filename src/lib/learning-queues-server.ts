@@ -2,7 +2,7 @@ import "server-only";
 import { requireProfile } from "./auth";
 import { createClient } from "./supabase/server";
 import { z } from "zod";
-import { reviewFilters, type TodayState, type TodayTask, type ReviewState } from "./learning-queues";
+import { reviewFilters, type RecentReceipt, type TodayState, type TodayTask, type ReviewState } from "./learning-queues";
 import type { Assignment, Classroom, DashboardData, Draft, Submission } from "./data";
 
 const priority: Record<string, number> = { revision: 0, draft: 1, new: 2, waiting: 3, completed: 4 };
@@ -70,14 +70,31 @@ async function withFeedbackDates(client: Awaited<ReturnType<typeof createClient>
   return { ...state, tasks: state.tasks.map(attach), nextTask: state.nextTask ? attach(state.nextTask) : state.nextTask };
 }
 
+async function recentReceipts(client: Awaited<ReturnType<typeof createClient>>, student: string, classroom?: string) {
+  try {
+    const query = client.from("submissions")
+      .select("id,version,created_at,status,assignments!inner(classroom_id,title:mission_snapshot->>title)")
+      .eq("student_id", student)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(5);
+    if (classroom) query.eq("assignments.classroom_id", classroom);
+    const result = await query;
+    return result.error ? null : result.data as unknown as RecentReceipt[];
+  } catch {
+    return null;
+  }
+}
+
 export async function loadStudentToday(page = 1, classroom?: Classroom): Promise<TodayState | null> {
   const p = await requireProfile();
   if (p.role !== "student" || p.consent_status !== "verified") return null;
   const currentPage = Math.max(1, Math.min(100000, Math.trunc(page) || 1));
   const c = await createClient();
+  const recent = currentPage === 1 ? recentReceipts(c, p.id, classroom?.id) : undefined;
   if (classroom) {
     const base = { asOf: new Date().toISOString(), page: currentPage, pageSize: 30, pendingClasses: 0 };
-    if (classroom.term_state === "archived") return { ...base, total: 0, tasks: [] };
+    if (classroom.term_state === "archived") return { ...base, total: 0, tasks: [], recentReceipts: await recent };
     const [{ data, error }, nextTask] = await Promise.all([
       c.rpc("workspace_page", { p_view: "missions", p_classroom: classroom.id, p_page: currentPage }),
       currentPage === 1 ? nextClassTask(c, classroom.id, p.id) : Promise.resolve(null),
@@ -88,7 +105,8 @@ export async function loadStudentToday(page = 1, classroom?: Classroom): Promise
     const draftByAssignment = new Map(drafts.map(d => [d.assignment_id, d]));
     const tasks = assignments.map(a => rankTask(a, a.mission_snapshot.title,
       draftByAssignment.get(a.id), latest.get(a.id))).sort(compareTasks);
-    return withFeedbackDates(c, { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask });
+    const today = await withFeedbackDates(c, { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask });
+    return { ...today, recentReceipts: await recent };
   }
   const
     r = await c.rpc("student_today_state", {
@@ -98,7 +116,8 @@ export async function loadStudentToday(page = 1, classroom?: Classroom): Promise
     throw Error(
       "오늘 할 일을 읽지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.",
     );
-  return withFeedbackDates(c, r.data as TodayState);
+  const today = await withFeedbackDates(c, r.data as TodayState);
+  return { ...today, recentReceipts: await recent };
 }
 export async function loadReviewQueue(
   classroom?: string,
@@ -110,20 +129,23 @@ export async function loadReviewQueue(
   if (p.role !== "teacher") throw Error("선생님 계정에서 확인해 주세요.");
   const recordKind = kind === "reading" ? "reading" : "writing";
   const filters = reviewFilters(params, recordKind);
+  const scope = z.uuid().safeParse(classroom).data ?? null;
+  const reviewPage = Math.max(1, Math.min(100000, Math.trunc(page) || 1));
   const c = await createClient(),
     r = await c.rpc("review_queue_filtered", {
-      p_classroom: z.uuid().safeParse(classroom).success ? classroom : null,
+      p_classroom: scope,
       p_kind: recordKind,
-      p_page: Math.max(1, Math.min(100000, Math.trunc(page) || 1)),
+      p_page: reviewPage,
       p_student: filters.student,
       p_mission: filters.mission,
       p_wait_days: filters.waitDays,
       p_version: filters.version,
       p_include_body: false,
     });
-  if (r.error || !r.data)
-    throw Error(
-      "학생 확인함을 읽지 못했어요. 담당 학급과 연결을 확인해 주세요.",
-    );
+  if (r.error || !r.data) return {
+    asOf: "", classroom: scope, kind: recordKind, page: reviewPage, total: 0, filters,
+    totals: { writing: 0, reading: 0, revision: 0 }, rows: [], presets: [],
+    issue: r.error?.message === "BF_FORBIDDEN" ? "access" : "unavailable",
+  };
   return { ...r.data, filters } as ReviewState;
 }
