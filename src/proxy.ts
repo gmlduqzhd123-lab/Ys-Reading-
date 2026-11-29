@@ -40,6 +40,7 @@ export const config = {
   matcher: [
     "/app/:path*",
     "/hub/:path*",
+    "/records/:path*",
     "/start/:path*",
     "/account/:path*",
     "/api/account/password",
