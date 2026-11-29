@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { Profile } from "@/lib/auth";
-import { accountOperation, closeSessionForPasswordCheck, operationsCommand } from "@/app/operations/actions";
+import { operationsCommand } from "@/app/operations/actions";
 import { logout } from "@/app/actions";
 import { notifyDraftLogout } from "@/lib/draft-recovery";
 import { statusLabels, type OperationsState } from "@/lib/operations";
@@ -32,6 +32,20 @@ export function AccountPanel({
   const fresh =
     profile.account_active !== false && profile.session_fresh !== false;
   const ready = fresh && !profile.must_change_password;
+  async function passwordRequest(input: {
+    kind: "change_password" | "check_password";
+    requestId?: string;
+    currentPassword?: string;
+    password?: string;
+  }): Promise<{ ok: boolean; message?: string; recheckPassword?: boolean }> {
+    const response = await fetch("/api/account/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-bookforest-actor": profile.id },
+      body: JSON.stringify(input),
+    });
+    if (response.status >= 500) throw Error("PASSWORD_RESPONSE_UNAVAILABLE");
+    return response.json();
+  }
   const command = (name: string, payload: Record<string, unknown>) =>
     start(async () => {
       const r = await operationsCommand(name, payload, crypto.randomUUID());
@@ -108,13 +122,13 @@ export function AccountPanel({
               setMessage("");
               start(async () => {
                 try {
-                  const r = await accountOperation({
+                  const r = await passwordRequest({
                     kind: "change_password",
                     requestId: crypto.randomUUID(),
                     currentPassword,
                     password,
                   });
-                  setMessage(r.message);
+                  setMessage(r.message ?? "");
                   setRecheckPassword(r.recheckPassword === true);
                   if (r.ok) window.location.replace(passwordRelogin);
                 } catch {
@@ -166,11 +180,15 @@ export function AccountPanel({
           {recheckPassword && <div className="button-row">
             <button type="button" className="button button-outline" disabled={busy} onClick={() => start(async () => {
               try {
-                const result = await closeSessionForPasswordCheck();
+                const result = await passwordRequest({ kind: "check_password" });
                 if (result.ok) {
                   const login = new URL(passwordRelogin, window.location.origin);
                   login.searchParams.set("notice", "password-check");
                   window.location.replace(login.pathname + login.search);
+                  return;
+                }
+                if (result.message) {
+                  setMessage(result.message);
                   return;
                 }
               } catch {}

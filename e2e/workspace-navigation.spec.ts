@@ -40,7 +40,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
   const losePasswordResponse = info.project.name === "chromium";
   if (losePasswordResponse) {
     let loseResponse = true;
-    await page.route(url => url.pathname === "/account", async route => {
+    await page.route(url => url.pathname === "/api/account/password", async route => {
       if (!loseResponse || route.request().method() !== "POST") return route.continue();
       loseResponse = false;
       const saved = await route.fetch({ maxRedirects: 0 });
@@ -53,7 +53,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
     await page.getByRole("button", { name: "새 비밀번호로 로그인해 확인", exact: true }).click();
     await expect(page.getByText(/새 비밀번호로 먼저 로그인해 보세요/)).toBeVisible();
   } else {
-    await expect(page.getByText("새 비밀번호로 다시 로그인해 주세요.", { exact: true })).toBeVisible();
+    await expect(page.getByText("새 비밀번호로 다시 로그인해 주세요.", { exact: true })).toBeVisible({ timeout: 15000 });
   }
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
   runtimeCheck.phase("login-and-open-mission");

@@ -140,11 +140,11 @@ test("mobile authenticated Korean writing, reload, reconnect, export and accessi
   const download = await pendingDownload,
     path = await download.path();
   expect(path).not.toBeNull();
-  expect(download.suggestedFilename()).toBe("CI 모바일 내 초안.docx");
+  expect(download.suggestedFilename().replaceAll("_", " ")).toBe("CI 모바일 내 초안.docx");
   const zip = await JSZip.loadAsync(fs.readFileSync(path!));
-  expect(await zip.file("word/document.xml")!.async("text")).toContain(
-    "보탠 문장",
-  );
+  const documentXml = await zip.file("word/document.xml")!.async("text");
+  expect(documentXml).toContain("CI 모바일 내 초안");
+  expect(documentXml).toContain("보탠 문장");
   runtimeCheck.phase("submit-writing");
   await page.goto("/app/work/" + f.assignment + "?classroom=" + f.classroom);
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();

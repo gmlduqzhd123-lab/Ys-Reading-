@@ -42,6 +42,7 @@ export const config = {
     "/hub/:path*",
     "/start/:path*",
     "/account/:path*",
+    "/api/account/password",
     "/operations/:path*",
     "/collaboration/:path*",
     "/reports/:path*",

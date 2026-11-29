@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   classroom: vi.fn(),
   budget: vi.fn(),
+  changePassword: vi.fn(),
+  checkPassword: vi.fn(),
 }));
 const classId = "b88aab36-83e7-4083-8aee-b27f84704c43";
 vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => state.profile }));
@@ -27,6 +29,10 @@ vi.mock("@/lib/classroom-context-server", () => ({ activeClassroom: state.classr
 vi.mock("@/lib/api-budget", () => ({ consumeApiBudget: state.budget }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ rpc: state.rpc }) }));
 vi.mock("@/lib/export-receipts", () => ({ recordExport: vi.fn() }));
+vi.mock("@/app/operations/actions", () => ({
+  accountOperation: state.changePassword,
+  closeSessionForPasswordCheck: state.checkPassword,
+}));
 vi.mock("@/lib/export-documents", () => ({
   exportSchema: { parse: vi.fn() },
   loadExportBundle: state.load,
@@ -40,6 +46,7 @@ import { POST as disconnect } from "@/app/api/google/disconnect/route";
 import { GET as books } from "@/app/api/books/route";
 import { POST as exports } from "@/app/api/export/route";
 import { GET as menus } from "@/app/api/classroom-navigation/route";
+import { POST as password } from "@/app/api/account/password/route";
 const connectRequest = (page = 1) => new NextRequest("http://127.0.0.1:3086/api/google/connect?classroom=" + classId + "&page=" + page);
 beforeEach(() => {
   vi.clearAllMocks();
@@ -59,6 +66,26 @@ beforeEach(() => {
   state.classroom.mockResolvedValue(classId);
 });
 describe("external API gates after account/session changes", () => {
+  it("only changes passwords for the authenticated actor and a same-origin request", async () => {
+    const submit = (actor: string, origin: string, kind = "change_password") =>
+      password(new NextRequest("http://127.0.0.1:3086/api/account/password", {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json", "x-bookforest-actor": actor },
+        body: JSON.stringify({ kind }),
+      }));
+    const origin = "http://127.0.0.1:3086";
+    expect((await submit("teacher", "https://other.test")).status).toBe(403);
+    expect((await submit("other", origin)).status).toBe(409);
+    expect((await submit("teacher", origin, "reset_password")).status).toBe(400);
+    expect(state.changePassword).not.toHaveBeenCalled();
+    state.profile!.must_change_password = true;
+    state.changePassword.mockResolvedValueOnce({ ok: true });
+    expect(await (await submit("teacher", origin)).json()).toEqual({ ok: true });
+    expect(state.changePassword).toHaveBeenCalledOnce();
+    state.profile = null;
+    expect(await (await submit("teacher", origin, "check_password")).json()).toEqual({ ok: true });
+    expect(state.checkPassword).not.toHaveBeenCalled();
+  });
   it.each([
     { account_active: false },
     { must_change_password: true },
