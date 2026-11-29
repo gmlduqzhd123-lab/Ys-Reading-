@@ -70,8 +70,8 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.getByLabel("생각을 펼쳐 보세요", { exact: true }).fill(text);
   await expect(page.getByText(/저장했어요/).first()).toBeVisible();
   let missReceipt = true;
-  await page.route(url => url.pathname === "/app/work/" + assignment, async route => {
-    if (!missReceipt || route.request().method() !== "POST" || !route.request().postData()?.includes('"requestId"'))
+  await page.route(url => url.pathname === "/api/submission-receipt", async route => {
+    if (!missReceipt || route.request().method() !== "POST")
       return route.continue();
     missReceipt = false;
     const committed = await route.fetch({ maxRedirects: 0 });
@@ -79,7 +79,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
     await route.fulfill({ status: 502, contentType: "text/plain", body: "CI submission response lost" });
   });
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
-  await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible({ timeout: 15000 });
   await page.reload();
   await expect(page.getByText(/1번째 글의 접수를 확인했어요. 제출 시각/)).toBeVisible({ timeout: 15000 });
   await expect(page.getByText("선생님께 제출됨", { exact: true })).toBeVisible();

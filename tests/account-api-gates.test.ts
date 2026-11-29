@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   budget: vi.fn(),
   changePassword: vi.fn(),
   checkPassword: vi.fn(),
+  submitWork: vi.fn(),
 }));
 const classId = "b88aab36-83e7-4083-8aee-b27f84704c43";
 vi.mock("@/lib/auth", () => ({ getCurrentProfile: async () => state.profile }));
@@ -29,6 +30,7 @@ vi.mock("@/lib/classroom-context-server", () => ({ activeClassroom: state.classr
 vi.mock("@/lib/api-budget", () => ({ consumeApiBudget: state.budget }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ rpc: state.rpc }) }));
 vi.mock("@/lib/export-receipts", () => ({ recordExport: vi.fn() }));
+vi.mock("@/app/actions", () => ({ submitWork: state.submitWork }));
 vi.mock("@/app/operations/actions", () => ({
   accountOperation: state.changePassword,
   closeSessionForPasswordCheck: state.checkPassword,
@@ -47,6 +49,7 @@ import { GET as books } from "@/app/api/books/route";
 import { POST as exports } from "@/app/api/export/route";
 import { GET as menus } from "@/app/api/classroom-navigation/route";
 import { POST as password } from "@/app/api/account/password/route";
+import { POST as submit } from "@/app/api/submission-receipt/route";
 const connectRequest = (page = 1) => new NextRequest("http://127.0.0.1:3086/api/google/connect?classroom=" + classId + "&page=" + page);
 beforeEach(() => {
   vi.clearAllMocks();
@@ -66,6 +69,23 @@ beforeEach(() => {
   state.classroom.mockResolvedValue(classId);
 });
 describe("external API gates after account/session changes", () => {
+  it("accepts work only from the signed-in student and the app origin", async () => {
+    const origin = "http://127.0.0.1:3086";
+    const data = { assignmentId: classId, requestId: classId, title: "내 글", body: "합성 내용" };
+    const post = (actor: string, from = origin) => submit(new NextRequest(origin + "/api/submission-receipt", {
+      method: "POST",
+      headers: { Origin: from, "Content-Type": "application/json", "x-bookforest-actor": actor },
+      body: JSON.stringify(data),
+    }));
+    expect((await post("teacher")).status).toBe(403);
+    state.profile = { ...state.profile!, id: "student", role: "student", consent_status: "verified" };
+    expect((await post("student", "https://other.test")).status).toBe(403);
+    expect((await post("other")).status).toBe(403);
+    expect(state.submitWork).not.toHaveBeenCalled();
+    state.submitWork.mockResolvedValueOnce({ ok: true });
+    expect(await (await post("student")).json()).toEqual({ ok: true });
+    expect(state.submitWork).toHaveBeenCalledWith(data);
+  });
   it("only changes passwords for the authenticated actor and a same-origin request", async () => {
     const submit = (actor: string, origin: string, kind = "change_password") =>
       password(new NextRequest("http://127.0.0.1:3086/api/account/password", {

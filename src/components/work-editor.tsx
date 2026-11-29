@@ -19,7 +19,7 @@ import {
   Save,
   Send,
 } from "lucide-react";
-import { saveDraft, submitWork } from "@/app/actions";
+import { saveDraft, type ActionResult } from "@/app/actions";
 import { VersionComparison } from "@/components/writing-diff";
 import { MissionChoicePicker } from "@/components/participation/mission-choice";
 import { initialWritingState } from "@/lib/writing-state";
@@ -566,14 +566,19 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
         requestRef.current = { payload, id };
       }
       storePending({ requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now() });
-      const result = await runAction(() =>
-        submitWork({
+      const response = await fetch("/api/submission-receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-bookforest-actor": data.profile.id },
+        signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({
           assignmentId: assignment.id,
           title: final.data.title,
           body: final.data.body,
           requestId: requestRef.current!.id,
         }),
-      );
+      });
+      if (response.status >= 500) throw Error("SUBMISSION_RESPONSE_UNAVAILABLE");
+      const result = await response.json() as ActionResult<Submission>;
       if (!mountedRef.current) return;
       if (!result.ok || !result.data) {
         setFormError(
