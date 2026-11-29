@@ -107,7 +107,9 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(page.getByText(text, { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
-  expect(new URL(page.url()).searchParams.get("classroom")).toBe(classroom);
+  const selectedToday = new URL("/hub?tab=today&classroom=" + classroom + "&todayPage=1", page.url()).href;
+  await expect(page).toHaveURL(selectedToday);
+  await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
   await page.goto("/hub?tab=today&classroom=");
   await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
 });
