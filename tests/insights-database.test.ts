@@ -134,6 +134,29 @@ describe("Server-side classroom insights, notices and complete record search", (
     expect((await filtered("2026-02-01", "created", "confirmed")).rows.map((row: { id: string }) => row.id)).toEqual([confirmed]);
     expect((await filtered("2026-02-01", "created", "pending")).total).toBe(0);
   });
+  it("keeps scoped writing search and restored versions within the same authorization as other search results", async () => {
+    const foreignAssignment = randomUUID(), first = randomUUID(), latest = randomUUID(), foreign = randomUUID();
+    await db.query("insert into public.assignments(id,classroom_id,mission_id,mission_snapshot) values($1,$2,$3,'{}')", [foreignAssignment, c2, mission]);
+    await db.query(`
+      insert into public.submissions(id,assignment_id,student_id,title,body,version,status,request_id)
+      values($1,$2,$3,'첫 제출','본문의 독서 단서',1,'revision_requested',gen_random_uuid()),
+        ($4,$2,$3,'다시 쓴 글','본문의 독서 단서',2,'submitted',gen_random_uuid()),
+        ($5,$6,$7,'다른 반','본문의 독서 단서',1,'submitted',gen_random_uuid())
+    `, [first, a, s, latest, foreign, foreignAssignment, outsider]);
+    const filtered = (classroom: string | null) =>
+      rpc("record_search_filtered", ["writing", classroom, null, "독서 단서", null, null, "", 1, "read", ""]);
+    await actor(t);
+    const scoped = (await filtered(c)).rows;
+    expect(scoped).toEqual((await filtered(null)).rows);
+    expect(scoped.map((row: { id: string }) => row.id)).toEqual(expect.arrayContaining([first, latest]));
+    expect(scoped).toHaveLength(2);
+    const targets = await rpc("review_draft_targets", [c, "writing", [first, latest, foreign]]);
+    expect(targets).toMatchObject([
+      { id: first, state: "superseded" }, { id: latest, state: "pending" }, { id: foreign, state: "unavailable" },
+    ]);
+    await actor(peer);
+    expect((await filtered(c)).total).toBe(0);
+  });
   it("reports only the caller's export usage and releases failed artifacts without deleting source records",async()=>{
     const original=await reading();await actor(t);
     const batch=await rpc("create_export_batch",["사용량","reading","csv",false,c,null,null,"all",randomUUID()]);

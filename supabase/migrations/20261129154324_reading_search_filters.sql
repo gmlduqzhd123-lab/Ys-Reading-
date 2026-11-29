@@ -3,7 +3,7 @@ create function public.record_search_filtered(
   p_kind text, p_classroom uuid, p_student uuid, p_query text,
   p_from date, p_to date, p_status text, p_page integer, p_date_basis text, p_review text
 ) returns jsonb
-language plpgsql stable security invoker set search_path = '' as $$
+language plpgsql stable security invoker set search_path = '' set jit = off as $$
 declare result jsonb; pattern text;
 begin
   if not private.data_session() then raise exception 'BF_FORBIDDEN'; end if;
@@ -19,11 +19,30 @@ begin
     then raise exception 'BF_FORBIDDEN'; end if;
 
   pattern := '%'||replace(replace(replace(btrim(p_query),E'\\',E'\\\\'),'%',E'\\%'),'_',E'\\_')||'%';
-  with matches as materialized (
+  with scoped_members as materialized (
+    select p.id,p.display_name from public.profiles p
+    where p_kind='writing' and p_classroom is not null and p.consent_status='verified'
+      and (p_student is null or p_student=p.id)
+      and (p.id=(select auth.uid()) or p.id in (
+        select v.student_id from private.visible_learning_members() v where v.classroom_id=p_classroom
+      ))
+  ), scoped_assignments as materialized (
+    select a.id,a.mission_snapshot->>'title' activity from public.assignments a
+    where p_kind='writing' and p_classroom is not null and a.classroom_id=p_classroom
+  ), candidates as not materialized (
+    select r.kind,r.id,r.classroom_id,r.student_id,r.student_name,r.created_at,r.updated_at,
+      r.recorded_on,r.title,r.body,r.question,r.status,r.activity,r.verified
+    from public.learning_record_index r where p_kind<>'writing' or p_classroom is null
+    union all
+    select 'writing',s.id,p_classroom,s.student_id,m.display_name,s.created_at,s.created_at,
+      (s.created_at at time zone 'Asia/Seoul')::date,s.title,s.body,'',s.status,a.activity,s.status='completed'
+    from scoped_assignments a join public.submissions s on s.assignment_id=a.id
+    join scoped_members m on m.id=s.student_id
+  ), matches as materialized (
     select r.kind,r.id,r.updated_at,
       case when p_date_basis='created' then (r.created_at at time zone 'Asia/Seoul')::date
            else r.recorded_on end sort_on
-    from public.learning_record_index r
+    from candidates r
     where (p_kind='' or r.kind=p_kind)
       and (p_classroom is null or r.classroom_id=p_classroom)
       and (p_student is null or r.student_id=p_student)

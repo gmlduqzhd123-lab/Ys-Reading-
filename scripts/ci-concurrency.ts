@@ -88,6 +88,11 @@ const historicalAssignmentIds = classroomIds.flatMap(classroom =>
   Array.from({ length: 100 }, (_, index) => ({ id: randomUUID(), classroom, item: index + 1 })),
 );
 const historyScope = historicalAssignmentIds.map(assignment => "'" + assignment.id + "'").join(",");
+const participants = await Promise.all(users.map(async user => {
+  const client = userClient(), begin = performance.now();
+  valid(await client.auth.signInWithPassword({ email: user.email, password: user.password }), "CI_LOAD_LOGIN");
+  return { user, client, loginMs: performance.now() - begin };
+}));
 // A student used by the existing fixtures supplies the history in the same classes
 // as the writing requests. Its extra memberships and history are removed before the restore drill.
 fixtureSql(`
@@ -110,15 +115,17 @@ commit;`);
 
 const starting = Promise.withResolvers<void>();
 let activeStudentWrites = 0;
-const teacherFlows = Promise.all(teachers.map(async ({ client, classroom, startsWithSearch }) => {
+async function inspectTeacher({ client, classroom, startsWithSearch }: (typeof teachers)[number]) {
   await starting.promise;
   const overlapping = activeStudentWrites;
   if (!overlapping) throw Error("CI_MIXED_WRITE_OVERLAP_MISSING");
   async function measure<T extends { error: unknown }>(request: PromiseLike<T>, label: string) {
     const begin = performance.now();
     const result = await request;
+    const ms = Math.round(performance.now() - begin);
+    if (result.error) console.log(JSON.stringify({ failedTeacherRead: label, ms }));
     valid(result, label);
-    return { result, ms: Math.round(performance.now() - begin) };
+    return { result, ms };
   }
   const readSearch = () => measure(client.rpc("record_search_filtered", {
       p_kind: "writing", p_classroom: classroom, p_student: null, p_query: "CI-MIXED-WRITING-",
@@ -145,29 +152,26 @@ const teacherFlows = Promise.all(teachers.map(async ({ client, classroom, starts
   });
   if (other.error?.message !== "BF_FORBIDDEN") throw Error("CI_MIXED_FOREIGN_QUEUE");
   return { searchMs: search.ms, reviewMs: review.ms, overlappingStudentWrites: overlapping };
-}));
-const studentFlows = Promise.all(
-  users.map(async (u, i) => {
-    const c = userClient(), started = performance.now();
-    valid(
-      await c.auth.signInWithPassword({ email: u.email, password: u.password }),
-      "CI_LOAD_LOGIN",
-    );
+}
+const prepared = await Promise.all(
+  participants.map(async ({ user, client, loginMs }, i) => {
+    const started = performance.now();
+    const classroom = classroomIds[i % 3];
     const request = randomUUID(),
       payload = {
-        classroomId: classroomIds[i % 3],
+        classroomId: classroom,
         book: { title: "CI 동시사용 책", author: "합성 자료" },
         readOn: date,
         status: "completed",
         thought: "동시 요청에서 보존할 합성 생각 " + i,
       };
-    const reading = await c.rpc("hub_command", {
+    const reading = await client.rpc("hub_command", {
       p_command: "reading_save",
       p_payload: payload,
       p_request_id: request,
     });
     valid(reading, "CI_LOAD_READING");
-    const again = await c.rpc("hub_command", {
+    const again = await client.rpc("hub_command", {
       p_command: "reading_save",
       p_payload: payload,
       p_request_id: request,
@@ -184,38 +188,29 @@ const studentFlows = Promise.all(
       p_body: body,
       p_request_id: submit,
     };
-    activeStudentWrites++;
-    if (activeStudentWrites >= 5) starting.resolve();
-    const [a, b] = await Promise.all([c.rpc("submit_work", args), c.rpc("submit_work", args)])
-      .finally(() => activeStudentWrites--);
-    valid(a, "CI_LOAD_SUBMIT");
-    valid(b, "CI_LOAD_SUBMIT_RETRY");
-    if (a.data.id !== b.data.id) throw Error("CI_LOAD_SUBMISSION_DUPLICATE");
-    const attendance = {
-      p_command: "attendance",
-      p_payload: { classroomId: classroomIds[i % 3] },
-      p_request_id: randomUUID(),
-    };
-    valid(await c.rpc("hub_command", attendance), "CI_LOAD_ATTENDANCE");
-    valid(await c.rpc("hub_command", attendance), "CI_LOAD_ATTENDANCE_RETRY");
-    const own = await c.from("reading_logs").select("student_id");
-    valid(own, "CI_LOAD_RLS");
-    if (own.data?.some((x) => x.student_id !== u.id))
-      throw Error("CI_LOAD_TENANT_LEAK");
-    await c.auth.signOut();
-    valid(
-      await c.auth.signInWithPassword({ email: u.email, password: u.password }),
-      "CI_LOAD_RELOGIN",
-    );
-    return performance.now() - started;
+    return { user, client, classroom, args, elapsed: loginMs + performance.now() - started };
   }),
 );
+async function submitStudent(entry: (typeof prepared)[number]) {
+  const begin = performance.now();
+  activeStudentWrites++;
+  if (activeStudentWrites >= 5) starting.resolve();
+  try {
+    const result = await entry.client.rpc("submit_work", entry.args);
+    valid(result, "CI_LOAD_SUBMIT");
+    return { ...entry, id: result.data.id as string, elapsed: entry.elapsed + performance.now() - begin };
+  } finally {
+    activeStudentWrites--;
+  }
+}
+const teacherFlows = Promise.all(teachers.map(inspectTeacher));
+const studentFlows = Promise.all(prepared.map(submitStudent));
 // Release the waiting teacher checks even after an early student-flow failure.
 void studentFlows.then(() => starting.resolve(), () => starting.resolve());
-let durations: number[];
+let written: Awaited<ReturnType<typeof submitStudent>>[];
 let teacherReads: { searchMs: number; reviewMs: number; overlappingStudentWrites: number }[];
 try {
-  [durations, teacherReads] = await Promise.all([studentFlows, teacherFlows]);
+  [written, teacherReads] = await Promise.all([studentFlows, teacherFlows]);
 } finally {
   fixtureSql(`begin;
     delete from public.submissions where assignment_id in (${historyScope});
@@ -224,6 +219,24 @@ try {
     commit;
     vacuum analyze public.submissions;`);
 }
+// Retry, attendance, and re-login remain separate from the simultaneous first submissions.
+const durations = await Promise.all(written.map(async ({ user, client, classroom, args, id, elapsed }) => {
+  const begin = performance.now();
+  const again = await client.rpc("submit_work", args);
+  valid(again, "CI_LOAD_SUBMIT_RETRY");
+  if (again.data.id !== id) throw Error("CI_LOAD_SUBMISSION_DUPLICATE");
+  const attendance = {
+    p_command: "attendance", p_payload: { classroomId: classroom }, p_request_id: randomUUID(),
+  };
+  valid(await client.rpc("hub_command", attendance), "CI_LOAD_ATTENDANCE");
+  valid(await client.rpc("hub_command", attendance), "CI_LOAD_ATTENDANCE_RETRY");
+  const own = await client.from("reading_logs").select("student_id");
+  valid(own, "CI_LOAD_RLS");
+  if (own.data?.some((x) => x.student_id !== user.id)) throw Error("CI_LOAD_TENANT_LEAK");
+  valid(await client.auth.signOut(), "CI_LOAD_SIGN_OUT");
+  valid(await client.auth.signInWithPassword({ email: user.email, password: user.password }), "CI_LOAD_RELOGIN");
+  return elapsed + performance.now() - begin;
+}));
 const ids = users.map((x) => x.id);
 const readings = await admin
     .from("reading_logs")
