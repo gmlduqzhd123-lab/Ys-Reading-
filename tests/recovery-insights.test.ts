@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { readRecovery, notifyDraftLogout } from "@/lib/draft-recovery";
+import { readPendingSubmission, submissionRecoveryKey } from "@/lib/submission-recovery";
 import { openArchive, sealArchive, parseArchive } from "@/lib/learning-archive";
 import { parseSearchForm, searchSchema, searchHref } from "@/lib/classroom-insights";
 const id = "10000000-0000-4000-8000-000000000001",
@@ -40,11 +41,19 @@ const archive = {
   ],
 };
 describe("Draft recovery boundaries and encrypted archive restore checks", () => {
+  it("keeps only a recent request marker for a matching student and assignment tab", () => {
+    const marker = { requestId: id, revision: 2, savedAt: 2000 };
+    expect(submissionRecoveryKey(id, other)).not.toBe(submissionRecoveryKey(other, id));
+    expect(readPendingSubmission(JSON.stringify(marker), 2100)).toEqual(marker);
+    expect(readPendingSubmission(JSON.stringify({ ...marker, body: "원문" }), 2100)).toBeNull();
+    expect(readPendingSubmission(JSON.stringify(marker), 2000 + 86400000)).toBeNull();
+  });
   it("clears only temporary drafts and tells other tabs without sharing writing", () => {
     const entries = new Map([
       ["bookforest.recovery.v1:one", "private draft"],
       ["studio-sample", "keep"],
       ["bookforest.recovery.v1:two", "another draft"],
+      [submissionRecoveryKey(id, other), "pending request"],
     ]);
     const sent: unknown[] = [];
     vi.stubGlobal("sessionStorage", {

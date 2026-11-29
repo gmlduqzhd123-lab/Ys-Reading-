@@ -116,6 +116,7 @@ export default async function HubPage({
           params.classroom,
           params.reviewKind,
           Number(params.reviewPage ?? 1),
+          params,
         )
       : Promise.resolve(null),
     tab === "terms" && profile.role === "teacher"

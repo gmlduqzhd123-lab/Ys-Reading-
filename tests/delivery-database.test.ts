@@ -94,3 +94,20 @@ it("detects stale monitor signals and does not turn old delivery receipts into c
   );
   expect((await health()).code).toBe("DELIVERY_MONITOR_STALE");
 });
+
+it("accepts signed schedule evidence independently of notification and understands older agents", async () => {
+  await db.exec("set role anon");
+  const startedAt = new Date(Date.now() - 70 * 60000).toISOString();
+  await send(payload({ schedule: { startedAt, gapMinutes: 298 } }));
+  const late = await health();
+  expect(late).toMatchObject({ code: "OK", schedule: { gapMinutes: 298 } });
+  expect(Date.parse(late.schedule.startedAt)).toBe(Date.parse(startedAt));
+  expect(late.schedule.elapsedMinutes).toBeGreaterThanOrEqual(60);
+  for (const schedule of [{ startedAt, gapMinutes: -1 }, { startedAt, gapMinutes: 10, error: true }]) {
+    expect(await forbidden(db, () => send(payload({ sequence: 2, schedule })))).toContain("BF_INVALID_INPUT");
+  }
+  await send(payload({ sequence: 2, schedule: { startedAt: new Date().toISOString(), gapMinutes: null } }));
+  expect((await health()).schedule.elapsedMinutes).toBeLessThan(2);
+  await send(payload({ sequence: 3 }));
+  expect(await health()).toMatchObject({ code: "OK", schedule: null });
+});

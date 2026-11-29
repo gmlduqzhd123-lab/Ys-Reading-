@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { Page } from "@playwright/test";
+import JSZip from "jszip";
 import { test, expect } from "./checked-test";
 
 const fixture = JSON.parse(fs.readFileSync("e2e/.runtime/fixtures.json", "utf8"));
@@ -62,6 +63,101 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await expect(page.getByRole("link", { name: "오늘 할 일로 돌아가기" })).toHaveAttribute(
     "href", "/hub?tab=today&classroom=" + classroom,
   );
+  runtimeCheck.phase("recover-written-submission-receipt");
+  const title = "연결이 끊긴 뒤 확인한 책숲 글";
+  const text = "선생님께 접수했는지 새로고침한 뒤에 확인하는 합성 글입니다.";
+  await page.getByLabel("글 제목", { exact: true }).fill(title);
+  await page.getByLabel("생각을 펼쳐 보세요", { exact: true }).fill(text);
+  await expect(page.getByText(/저장했어요/).first()).toBeVisible();
+  let missReceipt = true;
+  await page.route(url => url.pathname === "/app/work/" + assignment, async route => {
+    if (!missReceipt || route.request().method() !== "POST" || !route.request().postData()?.includes('"requestId"'))
+      return route.continue();
+    missReceipt = false;
+    const committed = await route.fetch({ maxRedirects: 0 });
+    expect(committed.status()).toBe(200);
+    await route.fulfill({ status: 502, contentType: "text/plain", body: "CI submission response lost" });
+  });
+  await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
+  await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/1번째 글의 접수를 확인했어요. 제출 시각/)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText("선생님께 제출됨", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(sessionStorage)
+    .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
+});
+
+test("filters the teacher queue and saves selected search records across pages", async ({ page, runtimeCheck }, info) => {
+  const { classroom, filterRecord, reviewRecords } = fixture.navigation;
+  const teacher = fixture.accounts[1];
+  const review = "/hub?tab=review&classroom=" + classroom;
+  runtimeCheck.phase("teacher-filter-review-queue");
+  await page.goto(review);
+  await enter(page, teacher.email, teacher.password);
+  const list = page.getByRole("region", { name: "검토할 기록" });
+  await expect(list.getByRole("button", { name: new RegExp(filterRecord.title) })).toBeVisible();
+  await page.getByText("검토 목록 필터", { exact: true }).click();
+  await page.getByLabel("학생 이름", { exact: true }).fill(filterRecord.student);
+  await page.getByLabel("미션 제목", { exact: true }).fill(filterRecord.mission);
+  await page.getByLabel("검토 대기 기간", { exact: true }).selectOption("7");
+  await page.getByLabel("제출 구분", { exact: true }).selectOption("revision");
+  await page.getByRole("button", { name: "검토 목록 좁히기", exact: true }).click();
+  await expect(page).toHaveURL(/reviewVersion=revision/);
+  await expect(list.getByRole("button", { name: new RegExp(filterRecord.title) })).toBeVisible();
+  await expect(list.getByRole("button", { name: new RegExp(reviewRecords[0].title) })).toHaveCount(0);
+  await expect(page.getByText("검토 목록 필터 · 1건", { exact: true })).toBeVisible();
+  await list.getByRole("button", { name: new RegExp(filterRecord.title) }).click();
+  await expect(page.getByRole("heading", { name: new RegExp(filterRecord.title) })).toBeVisible();
+
+  runtimeCheck.phase("teacher-search-summary-and-detail");
+  const search = new URLSearchParams({
+    tab: "search", kind: "reading", classroom: fixture.classroom, q: "CI 페이지 채움",
+  });
+  await page.goto("/hub?" + search);
+  const cards = page.locator("article.search-record");
+  await expect(cards).toHaveCount(25);
+  const first = cards.first();
+  const firstTitle = await first.getByRole("heading", { level: 3 }).innerText();
+  const marker = "CI 목록에서 제외하는 긴 본문";
+  expect((await page.content()).includes(marker)).toBe(false);
+  const otherClass = new URLSearchParams({ id: fixture.olderExportId, kind: "reading", classroom });
+  const deniedDetail = await page.request.get("/api/record-detail?" + otherClass, {
+    headers: { "x-bookforest-actor": teacher.id },
+  });
+  expect(deniedDetail.status()).toBe(404);
+  await first.getByText("기록 펼쳐 읽기", { exact: true }).click();
+  await expect(first.locator(".submission-body").first()).toContainText(marker);
+  await first.getByText("기록 펼쳐 읽기", { exact: true }).click();
+  await expect(first.locator(".submission-body")).toHaveCount(0);
+  await first.getByRole("checkbox", { name: firstTitle + " 내보내기 선택", exact: true }).check();
+  await expect(page.getByText("선택한 검색 기록 1건", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "다음 결과", exact: true }).click();
+  await expect(page).toHaveURL(/page=2/);
+  await expect(page.getByText(/전체 75건 · 2페이지/)).toBeVisible();
+  const second = cards.first();
+  const secondTitle = await second.getByRole("heading", { level: 3 }).innerText();
+  expect(secondTitle).not.toBe(firstTitle);
+  await second.getByRole("checkbox", { name: secondTitle + " 내보내기 선택", exact: true }).check();
+  await expect(page.getByText("선택한 검색 기록 2건", { exact: true })).toBeVisible();
+
+  runtimeCheck.phase("teacher-export-search-selection");
+  const savingCSV = page.waitForEvent("download");
+  await page.getByRole("button", { name: "선택 기록 CSV 저장", exact: true }).click();
+  const csv = await savingCSV;
+  expect(csv.suggestedFilename()).toMatch(/\.csv$/);
+  const lines = fs.readFileSync((await csv.path())!, "utf8").split("\r\n");
+  expect(lines[1]).toContain(firstTitle);
+  expect(lines[2]).toContain(secondTitle);
+  expect(lines[2]).toContain(marker);
+  if (info.project.name === "chromium") {
+    const savingWord = page.waitForEvent("download");
+    await page.getByRole("button", { name: "선택 기록 Word 저장", exact: true }).click();
+    const word = await savingWord;
+    const docx = await JSZip.loadAsync(fs.readFileSync((await word.path())!));
+    const xml = await docx.file("word/document.xml")!.async("text");
+    expect(xml).toContain(firstTitle);
+    expect(xml).toContain(secondTitle);
+  }
 });
 
 test("quick reading needs an explicit classroom and invalid search keeps it", async ({ page, runtimeCheck }) => {

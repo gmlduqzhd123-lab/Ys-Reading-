@@ -81,6 +81,23 @@ async function search(
   ]);
 }
 describe("Server-side classroom insights, notices and complete record search", () => {
+  it("finds text inside records and returns only authorized summaries", async () => {
+    const id = await reading("목록과 원문 분리");
+    await reading("다른 학급", "2026-01-01", c2, outsider);
+    await actor(t);
+    const page = await rpc("record_search_summary", ["reading", c, null, "함께 배웠어요", null, null, "", 1]);
+    expect(page.total).toBe(1);
+    expect(page.rows).toMatchObject([{ id, title: "목록과 원문 분리", classroom_id: c }]);
+    expect(page.rows[0]).not.toHaveProperty("body");
+    expect(page.rows[0]).not.toHaveProperty("question");
+    expect((await search("reading", c)).rows[0].body).toBe("함께 배웠어요");
+    await actor(s);
+    expect((await rpc("record_search_summary", ["reading", c])).total).toBe(1);
+    await actor(other);
+    await reject("select public.record_search_summary('reading',$1)", [c], "BF_FORBIDDEN");
+    await db.exec("set role anon");
+    await reject("select public.record_search_summary()", [], "permission denied");
+  });
   it("reports only the caller's export usage and releases failed artifacts without deleting source records",async()=>{
     const original=await reading();await actor(t);
     const batch=await rpc("create_export_batch",["사용량","reading","csv",false,c,null,null,"all",randomUUID()]);

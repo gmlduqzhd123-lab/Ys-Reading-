@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { Classroom } from "@/lib/data";
-import type { ReviewState } from "@/lib/learning-queues";
+import { reviewFilters, type ReviewFilters, type ReviewState } from "@/lib/learning-queues";
 import { feedbackStarters } from "@/lib/participation";
 import { Field } from "@/components/hub/shared";
 import { useTeacherWorkDraft, TeacherWorkDraftNotice } from "@/components/teacher-work-draft";
@@ -27,10 +27,17 @@ export function ReviewQueue({
 }) {
   const router = useRouter();
   const params = useSearchParams();
-  const { kind, rows, page } = state;
+  const { kind, rows, page, filters } = state;
   const classId = state.classroom ?? "";
-  const href = (reviewKind = kind, classroom = classId, reviewPage = page) =>
-    basePath + "&" + new URLSearchParams({ reviewKind, classroom, reviewPage: String(reviewPage) });
+  const href = (reviewKind = kind, classroom = classId, reviewPage = page, next: ReviewFilters = filters) => {
+    const query = new URLSearchParams({ reviewKind, classroom, reviewPage: String(reviewPage) });
+    if (next.student) query.set("reviewStudent", next.student);
+    if (next.waitDays) query.set("reviewWaitDays", String(next.waitDays));
+    if (reviewKind === "writing" && next.mission) query.set("reviewMission", next.mission);
+    if (reviewKind === "writing" && next.version !== "all") query.set("reviewVersion", next.version);
+    return basePath + "&" + query;
+  };
+  const filterActive = !!(filters.student || filters.mission || filters.waitDays || filters.version !== "all");
 
   const [mode, setMode] = useState<ReviewMode>("one");
   const [currentId, setCurrentId] = useState<string | undefined>(() => params.get("reviewRecord") ?? undefined);
@@ -244,6 +251,52 @@ export function ReviewQueue({
           </label>
         )}
       </div>
+      <details className="review-filters" open={filterActive || undefined}>
+        <summary>검토 목록 필터{filterActive ? ` · ${state.total}건` : ""}</summary>
+        <form className="record-filters" onSubmit={event => {
+          event.preventDefault();
+          if (!draft.confirmLeave()) return;
+          const fields = new FormData(event.currentTarget);
+          const next = reviewFilters({
+            reviewStudent: value(fields, "reviewStudent"),
+            reviewMission: value(fields, "reviewMission"),
+            reviewWaitDays: value(fields, "reviewWaitDays"),
+            reviewVersion: value(fields, "reviewVersion"),
+          }, kind);
+          router.push(href(kind, classId, 1, next));
+        }}>
+          <label className="field">학생 이름
+            <input name="reviewStudent" defaultValue={filters.student} maxLength={80} disabled={sending} />
+          </label>
+          {kind === "writing" && (
+            <>
+              <label className="field">미션 제목
+                <input name="reviewMission" defaultValue={filters.mission} maxLength={100} disabled={sending} />
+              </label>
+              <label className="field">제출 구분
+                <select name="reviewVersion" defaultValue={filters.version} disabled={sending}>
+                  <option value="all">모든 제출</option>
+                  <option value="first">첫 제출</option>
+                  <option value="revision">재제출</option>
+                </select>
+              </label>
+            </>
+          )}
+          <label className="field">검토 대기 기간
+            <select name="reviewWaitDays" defaultValue={String(filters.waitDays)} disabled={sending}>
+              <option value="0">모든 대기 기간</option>
+              {[3, 7, 14].map(days => <option key={days} value={days}>{days}일 이상</option>)}
+            </select>
+          </label>
+          <div className="button-row">
+            <button className="button button-primary" disabled={sending}>검토 목록 좁히기</button>
+            {filterActive && <button type="button" className="button button-outline" disabled={sending}
+              onClick={() => { if (draft.confirmLeave()) router.push(href(kind, classId, 1, reviewFilters({}, kind))); }}>
+              검토 조건 지우기
+            </button>}
+          </div>
+        </form>
+      </details>
       <div className="button-row review-mode" role="group" aria-label="검토 방법">
         {([["one", "한 건씩 보기"], ["batch", "여러 건 선택"]] as const).map(([key, label]) => (
           <button type="button" className="button button-outline" key={key} aria-pressed={mode === key} disabled={sending}
@@ -256,7 +309,7 @@ export function ReviewQueue({
             }}>{label}</button>
         ))}
       </div>
-      {!queue.length && <p className="hub-empty">현재 묶음에 확인할 기록이 없어요.</p>}
+      {!queue.length && <p className="hub-empty">{filterActive ? "이 조건에 맞는 검토 기록이 없어요." : "현재 묶음에 확인할 기록이 없어요."}</p>}
       {isBatch ? (
         <>
           {queue.length > 0 && <p className="form-help">기록을 펼쳐 읽고 표시하면 한 번에 20건까지 처리할 수 있어요.</p>}
@@ -297,6 +350,7 @@ export function ReviewQueue({
             <section key={current.id} className="panel review-card review-detail" aria-labelledby="review-detail-heading">
               <button type="button" className="button button-outline" disabled={sending} onClick={openList}>목록으로 돌아가기</button>
               <h3 id="review-detail-heading" ref={detailRef} tabIndex={-1}>{recordTitle(current)}</h3>
+              {current.mission_title && <p className="form-help">미션 · {current.mission_title}</p>}
               <p className="submission-body">{current.body}</p>
               {kind === "writing" && <ReviewHistory submission={current.id} />}
               <label className="hub-check">

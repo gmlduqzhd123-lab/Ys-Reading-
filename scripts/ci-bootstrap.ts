@@ -290,6 +290,11 @@ const reviewRecords = ["CI 검토할 첫 글", "CI 검토할 둘째 글"].map((t
   id: randomUUID(), title, loginId: "draft" + randomUUID().replaceAll("-", "").slice(0, 12),
   name: "CI 초안 확인용 학생 " + (index + 1),
 }));
+const filterStudent = {
+  loginId: "filter" + randomUUID().replaceAll("-", "").slice(0, 12),
+  name: "CI 검토 필터 학생",
+  title: "CI 오래 기다린 재제출",
+};
 function fixtureSql(input: string) {
   execFileSync("docker", ["exec", "-i", "supabase_db_bookforest", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"], {
     input, stdio: ["pipe", "pipe", "pipe"],
@@ -299,13 +304,14 @@ fixtureSql(`insert into public.classrooms(id,name,teacher_id,created_at)
   values('${navigationClassroom}','CI 화면 이동 검증','${accounts[1].id}','2018-01-01');`);
 await edge(teacher, {
   kind: "create_students", requestId: randomUUID(), classroomId: navigationClassroom,
-  students: [...firstLogins, ...reviewRecords].map(({ loginId, name }) => ({ loginId, name, password })),
+  students: [...firstLogins, ...reviewRecords, filterStudent].map(({ loginId, name }) => ({ loginId, name, password })),
 });
 fixtureSql(`update public.profiles set consent_status='verified' where id in
   (select student_id from public.enrollments where classroom_id='${navigationClassroom}');`);
+const navigationMission = missions.find(m => !m.requires_revision && m.kind === "writing")!;
 const navigationAssignment = await result(await teacher.rpc("assign_mission", {
   p_classroom_id: navigationClassroom,
-  p_mission_id: missions.find(m => !m.requires_revision && m.kind === "writing")!.id,
+  p_mission_id: navigationMission.id,
 }), "CI_NAVIGATION_ASSIGN");
 fixtureSql(reviewRecords.map(record => `
   update public.profiles set must_change_password=false where id=
@@ -313,6 +319,14 @@ fixtureSql(reviewRecords.map(record => `
   insert into public.submissions(id,assignment_id,student_id,title,body,version,status,request_id)
   select '${record.id}','${navigationAssignment.id}',id,'${record.title}','교사 초안 분리를 확인하는 합성 글입니다.',1,'submitted','${randomUUID()}'
   from auth.users where email='${record.loginId}@students.bookforest.invalid';`).join("\n"));
+fixtureSql(`update public.profiles set must_change_password=false where id=
+  (select id from auth.users where email='${filterStudent.loginId}@students.bookforest.invalid');
+  insert into public.submissions(assignment_id,student_id,title,body,version,status,request_id,created_at)
+  select '${navigationAssignment.id}',u.id,p.title,'검토 필터용 합성 글입니다.',p.version,p.status,p.request::uuid,now()-make_interval(days=>p.waiting)
+  from auth.users u cross join (values
+    ('CI 먼저 제출한 글',1,'revision_requested','${randomUUID()}',12),
+    ('${filterStudent.title}',2,'submitted','${randomUUID()}',8)
+  ) p(title,version,status,request,waiting) where u.email='${filterStudent.loginId}@students.bookforest.invalid';`);
 const olderExportId = randomUUID();
 fixtureSql(`insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought,created_at)
   select '${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 페이지 채움 '||n),'2023-03-01','reading',repeat('CI 목록에서 제외하는 긴 본문 ',180),'2023-03-02'
@@ -340,6 +354,7 @@ fs.writeFileSync(
       classroom: navigationClassroom, assignment: navigationAssignment.id,
       firstLogins: Object.fromEntries(firstLogins.map(({ engine, loginId }) => [engine, { loginId, password, nextPassword }])),
       reviewRecords: reviewRecords.map(({ id, title }) => ({ id, title })),
+      filterRecord: { title: filterStudent.title, student: filterStudent.name, mission: navigationMission.title },
     },
     olderExportId,
     operatorSecret: enrollment.data.totp.secret,

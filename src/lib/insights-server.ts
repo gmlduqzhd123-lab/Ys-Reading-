@@ -23,7 +23,7 @@ export async function loadOverview(classroom: string, page = 1) {
 export async function loadRecordSearch(f: SearchFilters) {
   await requireProfile();
   const c = await createClient();
-  const r = await c.rpc("record_search", {
+  const r = await c.rpc("record_search_summary", {
     p_kind: f.kind,
     p_classroom: f.classroom || null,
     p_student: f.student || null,

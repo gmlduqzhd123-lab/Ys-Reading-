@@ -115,6 +115,27 @@ it("does not report success when both observers are unavailable", async () => {
   });
 });
 
+it("warns about an old scheduled start even while notification delivery is healthy, then clears on a new scheduled execution", async () => {
+  const now = Date.now();
+  const old = new Date(now - 71 * 60000).toISOString();
+  const recovered = new Date(now - 60000).toISOString();
+  let run: string | null = null;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("/rpc/")) return Response.json({
+      configured: true, healthy: true, code: "OK", observedAt: new Date(now).toISOString(), runId: 12,
+      schedule: { startedAt: old, gapMinutes: 298, elapsedMinutes: 71 },
+    });
+    if (!run) return new Response(null, { status: 429 });
+    return Response.json({ workflow_runs: [
+      { event: "push", status: "completed", head_branch: "main", run_started_at: new Date(now).toISOString() },
+      { event: "schedule", status: "completed", head_branch: "main", run_started_at: run },
+    ] });
+  }));
+  expect(await deliveryHealth()).toMatchObject({ healthy: true, scheduleStatus: "delayed", scheduleSource: "operator-pc" });
+  run = recovered;
+  expect(await deliveryHealth()).toMatchObject({ healthy: true, scheduleStatus: "ok", scheduleSource: "server-github", schedule: { startedAt: recovered } });
+});
+
 for (const { github, expected } of [
   { github: "completed", expected: { code: "OK", runId: 8 } },
   { github: "older", expected: { code: "GITHUB_CHECK_RUNNING", runId: 8, notifiedAt: null } },

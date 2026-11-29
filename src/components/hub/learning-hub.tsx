@@ -319,19 +319,20 @@ export function LearningHub({
               )}
               {tab === "search" && (
                 <RecordSearch
-                  key={JSON.stringify(filters)}
+                  key={JSON.stringify([data.profile.id, { ...filters, page: 1 }])}
                   data={search ?? null}
                   filters={filters}
                   error={searchError}
                   fieldErrors={searchFieldErrors}
                   classes={data.classes}
                   teacher={teacher}
+                  owner={data.profile.id}
                 />
               )}
               {tab === "review" && teacher && reviewQueue && (
                 <ReviewQueue
                   owner={data.profile.id}
-                  key={`${reviewQueue.kind}:${reviewQueue.classroom}:${reviewQueue.page}`}
+                  key={JSON.stringify([reviewQueue.classroom, reviewQueue.kind, reviewQueue.page, reviewQueue.filters])}
                   state={reviewQueue}
                   classes={data.classes}
                   showClassFilter={false}

@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseConfig } from "./supabase/config";
-import { probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
+import { githubScheduleStatus, probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
 export interface DeliveryHealth {
   configured: boolean;
   healthy: boolean;
@@ -12,6 +12,8 @@ export interface DeliveryHealth {
   lastSuccessAt?: string | null;
   refreshCode?: string;
   schedule?: Awaited<ReturnType<typeof probeGithubSchedule>>;
+  scheduleStatus?: ReturnType<typeof githubScheduleStatus>;
+  scheduleSource?: "operator-pc" | "server-github" | null;
   source: "operator-pc" | "server-github";
 }
 export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealth> {
@@ -48,9 +50,16 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
         cache: "force-cache",
         next: { revalidate },
       });
-  const scheduleProbe = probeGithubSchedule({ now, fetcher: githubFetcher(300) });
+  const scheduleProbe = probeGithubSchedule({ now, fetcher: githubFetcher(300) })
+    .then<Pick<DeliveryHealth, "schedule" | "scheduleSource" | "scheduleStatus">>(remote => {
+      const pc = freshLocal ? local?.schedule : null;
+      const usePc = pc && (!remote || Date.parse(pc.startedAt) > Date.parse(remote.startedAt));
+      const schedule = usePc ? pc : remote;
+      const scheduleSource = usePc ? "operator-pc" : remote ? "server-github" : null;
+      return { schedule, scheduleSource, scheduleStatus: githubScheduleStatus(schedule) };
+    });
   if (local && freshLocal && local.code === "OK" && (!pendingRun || (local.runId ?? 0) >= pendingRun))
-    return { ...local, source: "operator-pc", schedule: await scheduleProbe };
+    return { ...local, source: "operator-pc", ...await scheduleProbe };
 
   const revalidate = pendingRun || local?.code === "GITHUB_CHECK_RUNNING" ? 20 : freshLocal ? 60 : 300;
   const [result, schedule] = await Promise.all([
@@ -64,7 +73,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     return {
       ...local,
       source: "operator-pc",
-      schedule,
+      ...schedule,
       ...(result.runId === null ? { refreshCode: result.code } : {}),
     };
   const knownRun = Math.max(pendingRun ?? 0, freshLocal && local?.code === "GITHUB_CHECK_RUNNING" ? local.runId ?? 0 : 0);
@@ -82,7 +91,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     observedAt: new Date(now).toISOString(),
     notifiedAt: previousRun ? null : result.notifiedAt,
     lastSuccessAt,
-    schedule,
+    ...schedule,
     ...(refreshCode ? { refreshCode } : {}),
     runId: knownRun ? Math.max(knownRun, result.runId ?? 0) : result.runId,
     source: "server-github",

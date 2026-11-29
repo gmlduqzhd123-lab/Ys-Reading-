@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { DeliveryHealth } from "@/lib/delivery-health";
 import { formatOperationsDate } from "@/lib/operations";
-import { deliveryLabels } from "../../../scripts/lib/delivery-monitor.mjs";
+import { deliveryLabels, scheduleDelayMinutes } from "../../../scripts/lib/delivery-monitor.mjs";
 
 const labels: Record<string, string> = {
   ...deliveryLabels,
@@ -28,10 +28,13 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
   const [refreshError, setRefreshError] = useState(false);
   const [pausedCheck, setPausedCheck] = useState<string>();
   const checkKey = `${code ?? ""}:${runId ?? ""}`;
+  const deliveryPolling = !!code && pollable.has(code) && pausedCheck !== checkKey;
+  const schedulePolling = state?.scheduleStatus === "delayed" || state?.scheduleStatus === "unavailable";
   useEffect(() => {
-    if (!code || !pollable.has(code)) return;
+    if (!deliveryPolling && !schedulePolling) return;
     const controller = new AbortController();
-    const delay = running ? 20000 : 60000;
+    const fast = deliveryPolling && running;
+    const delay = fast ? 20000 : 60000;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
     async function check() {
@@ -59,7 +62,7 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
           if (!controller.signal.aborted) setRefreshError(true);
         }
       }
-      if (attempts >= (running ? 15 : 5) && !controller.signal.aborted) {
+      if (deliveryPolling && attempts >= (fast ? 15 : 5) && !controller.signal.aborted) {
         setPausedCheck(checkKey);
         return;
       }
@@ -67,7 +70,7 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     }
     timer = setTimeout(check, delay);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [checkKey, code, running, runId]);
+  }, [checkKey, deliveryPolling, schedulePolling, running, runId]);
   const lastSuccess = state?.lastSuccessAt ?? state?.notifiedAt;
   return <>
     <p role="status">
@@ -82,6 +85,14 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
       <p>{state.source === "operator-pc" ? "PC 독립 감시" : "서버의 GitHub 실행 확인"} · {formatOperationsDate(state.observedAt)}</p>
     )}
     <p>마지막으로 확인한 알림 완료 · {lastSuccess ? formatOperationsDate(lastSuccess) : "아직 확인하지 못했어요"}</p>
+    {state?.scheduleStatus && (
+      <p className={state.scheduleStatus === "delayed" ? "notice" : undefined} role="status">
+        {state.scheduleStatus === "delayed"
+          ? `GitHub 예약 점검 지연 · ${scheduleDelayMinutes}분 이상 예약 실행이 시작되지 않았어요. 다시 실행되면 경고가 해제됩니다.`
+          : state.scheduleStatus === "ok" ? "GitHub 예약 점검 정상" : "GitHub 예약 점검 상태를 확인하는 중이에요."}
+        {state.scheduleSource === "operator-pc" && " · PC 감시에서 확인"}
+      </p>
+    )}
     <p>마지막 예약 실행 시작 · {state?.schedule ? formatOperationsDate(state.schedule.startedAt) + " · " + intervalLabel(state.schedule.elapsedMinutes) + " 경과" : "확인되지 않았어요"}</p>
     {typeof state?.schedule?.gapMinutes === "number" && (
       <p>최근 두 예약 실행의 간격 · {intervalLabel(state.schedule.gapMinutes)} · 설정 20분</p>

@@ -15,12 +15,32 @@ export interface TodayState {
   tasks: TodayTask[];
   nextTask?: TodayTask | null;
 }
+export type ReviewFilters = {
+  student: string;
+  mission: string;
+  waitDays: number;
+  version: "all" | "first" | "revision";
+};
+
+export function reviewFilters(params: Record<string, string | undefined>, kind: "writing" | "reading"): ReviewFilters {
+  const text = (value: unknown, max: number) => typeof value === "string" ? value.trim().slice(0, max) : "";
+  const waitDays = Number(params.reviewWaitDays);
+  const version = params.reviewVersion;
+  return {
+    student: text(params.reviewStudent, 80),
+    mission: kind === "writing" ? text(params.reviewMission, 100) : "",
+    waitDays: [3, 7, 14].includes(waitDays) ? waitDays : 0,
+    version: kind === "writing" && (version === "first" || version === "revision") ? version : "all",
+  };
+}
+
 export interface ReviewState {
   asOf: string;
   classroom: string | null;
   kind: "reading" | "writing";
   page: number;
   total: number;
+  filters: ReviewFilters;
   totals: { writing: number; reading: number; revision: number };
   rows: {
     id: string;
@@ -32,6 +52,7 @@ export interface ReviewState {
     body: string;
     version: number;
     created_at: string;
+    mission_title: string | null;
   }[];
   presets: { id: string; title: string; body: string }[];
 }

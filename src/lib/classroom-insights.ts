@@ -61,23 +61,19 @@ export function parseSearchForm(params: Record<string, unknown>) {
   return { valid: false, filters, errors };
 }
 
+export const recordKinds = ["reading", "writing", "draft"] as const;
+export type RecordKind = (typeof recordKinds)[number];
 export type LearningRecord = {
-  kind: "reading" | "writing" | "draft";
+  kind: RecordKind;
   id: string;
   classroom_id: string;
-  student_id: string;
   student_name: string;
   title: string;
-  body: string;
-  question: string;
   recorded_on: string;
-  created_at: string;
-  updated_at: string;
   status: string;
   version: number;
   assignment_id: string | null;
   activity: string;
-  verified: boolean;
 };
 export type SearchResult = {
   total: number;

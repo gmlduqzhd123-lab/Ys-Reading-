@@ -1,4 +1,16 @@
 export const deliveryDelayMs = 60 * 60000;
+export const scheduleDelayMinutes = 60;
+export function githubScheduleStatus(schedule) {
+  if (!schedule) return "unavailable";
+  return schedule.elapsedMinutes >= scheduleDelayMinutes ? "delayed" : "ok";
+}
+
+export function githubActionFetcher(token) {
+  return (url, options) => fetch(url, {
+    ...options,
+    headers: { ...options?.headers, ...(token ? { Authorization: "Bearer " + token } : {}) },
+  });
+}
 export const deliveryCodes = [
   "OK",
   "GITHUB_CHECK_DELAYED",

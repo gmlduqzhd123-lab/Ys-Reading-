@@ -8,7 +8,9 @@ import {
   reportAgent,
   reportDelivery,
 } from "./lib/backup-agent-channel.mjs";
-import { probeGithubDelivery } from "./lib/delivery-monitor.mjs";
+import {
+  githubActionFetcher, githubScheduleStatus, probeGithubDelivery, probeGithubSchedule,
+} from "./lib/delivery-monitor.mjs";
 import { inspectBackupTask } from "./lib/backup-task-inspector.mjs";
 import {
   probeBackupAccess,
@@ -40,14 +42,15 @@ try {
     const deliveryFile = path.join(directory, "delivery-status.json");
     let previous;
     try { previous = JSON.parse(fs.readFileSync(deliveryFile, "utf8")); } catch {}
-    const token = process.env.BOOKFOREST_GITHUB_ACTIONS_READ_TOKEN;
-    const delivery = await probeGithubDelivery(token ? {
-      fetcher: (url, options) => fetch(url, { ...options, headers: { ...options.headers, Authorization: "Bearer " + token } }),
-    } : {});
+    const fetcher = githubActionFetcher(process.env.BOOKFOREST_GITHUB_ACTIONS_READ_TOKEN);
+    const [delivery, schedule] = await Promise.all([
+      probeGithubDelivery({ fetcher }), probeGithubSchedule({ fetcher }),
+    ]);
+    const scheduleStatus = githubScheduleStatus(schedule);
     const lastSuccessAt = delivery.notifiedAt ?? previous?.lastSuccessAt ?? previous?.notifiedAt ?? null;
     let delivered = false;
     try {
-      await reportDelivery(directory, key, agent, { ...delivery, notifiedAt: lastSuccessAt });
+      await reportDelivery(directory, key, agent, { ...delivery, notifiedAt: lastSuccessAt, schedule });
       delivered = true;
     } catch {}
     fs.writeFileSync(
@@ -55,11 +58,14 @@ try {
       JSON.stringify({
         ...delivery,
         lastSuccessAt,
+        schedule,
+        scheduleStatus,
         delivered,
         checkedAt: new Date().toISOString(),
       }),
       { mode: 0o600 },
     );
+    result.scheduleStatus = scheduleStatus;
   }
   fs.writeFileSync(
     path.join(directory, "watchdog-status.json"),

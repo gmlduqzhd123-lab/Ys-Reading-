@@ -93,6 +93,9 @@ export function operationsReport({
         ? delivery.code
         : "DELIVERY_CHECK_UNAVAILABLE",
       notifiedAt: date(delivery?.notifiedAt),
+      scheduleStatus: ["ok", "delayed", "unavailable"].includes(delivery?.scheduleStatus)
+        ? delivery.scheduleStatus : "unavailable",
+      lastScheduledAt: date(delivery?.schedule?.startedAt),
     },
     operator: operator
       ? {

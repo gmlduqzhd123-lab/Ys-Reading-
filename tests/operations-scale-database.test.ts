@@ -292,6 +292,29 @@ describe("Bounded learning reads, batch consent/progression and private recovery
     await actor(s);
     expect((await rpc("student_today_state")).total).toBe(0);
   });
+  it("filters by pending student, mission, days and latest submission version within review scope", async () => {
+    const { display_name: student } = await one("select display_name from public.profiles where id=$1", [s]);
+    await one(
+      "insert into public.submissions(assignment_id,student_id,title,body,version,request_id,status,created_at) values($1,$2,'예전 초고','먼저 낸 글',1,$4,'revision_requested',now()-interval '12 days'),($1,$2,'오래된 재제출','다듬어 다시 낸 글',2,$5,'submitted',now()-interval '8 days'),($1,$3,'오늘 첫 제출','오늘 처음 쓴 글',1,$6,'submitted',now())",
+      [a, s, peer, randomUUID(), randomUUID(), randomUUID()],
+    );
+    await actor(t);
+    const filtered = (name: string, missionTitle: string, days: number, version: string) =>
+      rpc("review_queue_filtered", [c, "writing", 1, name, missionTitle, days, version]);
+    const page = await filtered(student, "함께", 7, "revision");
+    expect(page.total).toBe(1);
+    expect(page.rows).toMatchObject([{ title: "오래된 재제출", version: 2, mission_title: "함께 읽기" }]);
+    expect(page.totals.writing).toBe(2);
+    for (const [name, title, days, version] of [
+      ["다른 학생", "함께", 7, "revision"],
+      [student, "다른 활동", 7, "revision"],
+      [student, "함께", 14, "revision"],
+      [student, "함께", 7, "first"],
+    ] as const) expect((await filtered(name, title, days, version)).total).toBe(0);
+    await denied(() => rpc("review_queue_filtered", [c2, "writing", 1, "", "", 0, "all"]), "BF_FORBIDDEN");
+    await actor(s);
+    await denied(() => filtered("", "", 0, "all"), "BF_FORBIDDEN");
+  });
   it("approves only explicitly checked pending evidence, with role guards and replay safety", async () => {
     const r1 = await proof(c),
       r2 = await proof(c, peer);

@@ -72,7 +72,7 @@ export async function reportCopies(directory, key, agent, targets) {
 export async function reportDelivery(directory, key, agent, result) {
   agent.sequence++;
   writeAgent(directory, key, agent);
-  const payload = JSON.stringify({
+  const observation = {
     version: 3,
     agent: agent.id,
     sequence: agent.sequence,
@@ -80,16 +80,22 @@ export async function reportDelivery(directory, key, agent, result) {
     runId: result.runId,
     notifiedAt: result.notifiedAt,
     code: result.code === "GITHUB_RATE_LIMITED" ? "GITHUB_STATUS_UNAVAILABLE" : result.code,
-  });
-  const signature = createHmac("sha256", Buffer.from(agent.secret, "hex"))
-    .update(payload)
-    .digest("hex");
-  const r = await fetch(agent.url + "/rest/v1/rpc/delivery_agent_report", {
-    method: "POST",
-    headers: { apikey: agent.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ p_payload: payload, p_signature: signature }),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!r.ok || (await r.json()).accepted !== true)
+  };
+  const send = async (schedule) => {
+    const payload = JSON.stringify(schedule ? { ...observation, schedule: {
+      startedAt: schedule.startedAt, gapMinutes: schedule.gapMinutes,
+    } } : observation);
+    const signature = createHmac("sha256", Buffer.from(agent.secret, "hex")).update(payload).digest("hex");
+    const response = await fetch(agent.url + "/rest/v1/rpc/delivery_agent_report", {
+      method: "POST",
+      headers: { apikey: agent.apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_payload: payload, p_signature: signature }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const reply = await response.json().catch(() => null);
+    return { accepted: response.ok && reply?.accepted === true, rejectedFormat: response.status === 400 && reply?.message === "BF_INVALID_INPUT" };
+  };
+  const report = await send(result.schedule);
+  if (!report.accepted && !(result.schedule && report.rejectedFormat && (await send(null)).accepted))
     throw Error("DELIVERY_REPORT_UNAVAILABLE");
 }

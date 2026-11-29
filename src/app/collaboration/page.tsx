@@ -5,6 +5,7 @@ import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import type { CollaborationState } from "@/lib/collaboration";
 import type { ReviewState } from "@/lib/learning-queues";
+import { loadReviewQueue } from "@/lib/learning-queues-server";
 import { CollaborationPanel } from "@/components/collaboration-panel";
 import { ReviewQueue } from "@/components/participation/review-queue";
 import { pageDestination } from "@/lib/login-entry";
@@ -40,12 +41,9 @@ export default async function CollaborationPage({
     cls = state.classes.find((x) => x.id === selected);
   let review: ReviewState | null = null;
   if (cls?.review) {
-    const q = await c.rpc("review_queue_state", {
-      p_classroom: cls.id,
-      p_kind: params.reviewKind === "reading" ? "reading" : "writing",
-      p_page: Math.max(1, Math.min(100000, Number(params.reviewPage) || 1)),
-    });
-    if (!q.error) review = q.data;
+    try {
+      review = await loadReviewQueue(cls.id, params.reviewKind, Number(params.reviewPage ?? 1), params);
+    } catch { /* The classroom menu remains available if review access changed. */ }
   }
   let records: {
     id: string;
@@ -119,6 +117,7 @@ export default async function CollaborationPage({
       )}
       {review && (
         <ReviewQueue
+          key={JSON.stringify([review.classroom, review.kind, review.page, review.filters])}
           owner={p.id}
           state={review}
           classes={state.classes.filter((x) => x.review)}

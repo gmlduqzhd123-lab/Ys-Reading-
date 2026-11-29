@@ -23,6 +23,7 @@ import { saveDraft, submitWork } from "@/app/actions";
 import { VersionComparison } from "@/components/writing-diff";
 import { MissionChoicePicker } from "@/components/participation/mission-choice";
 import { initialWritingState } from "@/lib/writing-state";
+import { readPendingSubmission, submissionRecoveryKey, type PendingSubmission } from "@/lib/submission-recovery";
 import { DraftRecovery } from "@/components/recovery/draft-recovery";
 import type { Assignment, DashboardData, Submission } from "@/lib/data";
 import {
@@ -128,6 +129,8 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
   const [navigationPending, startNavigation] = useTransition();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [receipt, setReceipt] = useState<Submission | null>(null);
+  const [pending, setPending] = useState<PendingSubmission | null>(null);
+  const [receiptCheck, setReceiptCheck] = useState<"idle" | "checking" | "unconfirmed" | "offline">("idle");
 
   const contentRef = useRef(content);
   const savedContentRef = useRef<Content>(initialContent);
@@ -143,6 +146,58 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
   const recoveryReloadRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestRef = useRef<{ payload: string; id: string } | null>(null);
+  const receiptKey = submissionRecoveryKey(data.profile.id, assignment.id);
+  const canReadReceipt = data.profile.role === "student" && data.profile.consent_status === "verified";
+
+  const storePending = useCallback((marker: PendingSubmission | null) => {
+    setPending(marker);
+    try {
+      if (marker) sessionStorage.setItem(receiptKey, JSON.stringify(marker));
+      else sessionStorage.removeItem(receiptKey);
+    } catch {}
+  }, [receiptKey]);
+
+  const checkReceipt = useCallback(async (marker: PendingSubmission, signal?: AbortSignal) => {
+    if (submittingRef.current) return;
+    setReceiptCheck("checking");
+    try {
+      const query = new URLSearchParams({ assignment: assignment.id, request: marker.requestId });
+      const timeout = AbortSignal.timeout(12000);
+      const response = await fetch("/api/submission-receipt?" + query, {
+        cache: "no-store",
+        headers: { "x-bookforest-actor": data.profile.id },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (!response.ok) throw Error("RECEIPT_UNAVAILABLE");
+      const { receipt } = await response.json() as { receipt: Pick<Submission, "id" | "version" | "created_at"> | null };
+      if (!mountedRef.current || signal?.aborted) return;
+      setFormError(null);
+      if (!receipt) {
+        setReceiptCheck("unconfirmed");
+        return;
+      }
+      storePending(null);
+      setReceiptCheck("idle");
+      setSubmissionNotice(`${receipt.version}번째 글의 접수를 확인했어요. 제출 시각 · ${formatKoreanDate(receipt.created_at)}`);
+      startTransition(() => router.refresh());
+    } catch {
+      if (mountedRef.current && !signal?.aborted) setReceiptCheck("offline");
+    }
+  }, [assignment.id, data.profile.id, router, storePending]);
+
+  useEffect(() => {
+    if (!canReadReceipt) return;
+    const controller = new AbortController();
+    try {
+      const raw = sessionStorage.getItem(receiptKey);
+      const marker = readPendingSubmission(raw);
+      if (marker) {
+        setPending(marker);
+        void checkReceipt(marker, controller.signal);
+      } else if (raw) sessionStorage.removeItem(receiptKey);
+    } catch {}
+    return () => controller.abort();
+  }, [canReadReceipt, checkReceipt, receiptKey]);
 
   const archived =
     data.classes.find((c) => c.id === assignment.classroom_id)?.term_state ===
@@ -452,6 +507,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
     if (
       submittingRef.current ||
       navigatingRef.current ||
+      receiptCheck === "checking" ||
       !canWriteRef.current ||
       awaitingReview
     )
@@ -477,6 +533,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
     setIsSubmitting(true);
     setFormError(null);
     setSubmissionNotice(null);
+    setReceiptCheck("idle");
     if (timerRef.current) clearTimeout(timerRef.current);
 
     try {
@@ -505,8 +562,10 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
         final.data.body,
       ]);
       if (requestRef.current?.payload !== payload) {
-        requestRef.current = { payload, id: crypto.randomUUID() };
+        const id = pending?.revision === revisionRef.current ? pending.requestId : crypto.randomUUID();
+        requestRef.current = { payload, id };
       }
+      storePending({ requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now() });
       const result = await runAction(() =>
         submitWork({
           assignmentId: assignment.id,
@@ -519,11 +578,12 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
       if (!result.ok || !result.data) {
         setFormError(
           result.message ||
-            "제출 결과를 확인하지 못했어요. 같은 내용으로 다시 시도해 주세요.",
+            "제출 결과를 확인하지 못했어요. 접수 결과를 먼저 확인해 주세요.",
         );
         return;
       }
       setReceipt(result.data);
+      storePending(null);
       setSubmissionNotice(
         `${result.data.version}번째 글을 선생님께 제출했어요. 제출한 내용은 아래 기록에서 확인할 수 있어요.`,
       );
@@ -531,7 +591,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
     } catch {
       if (mountedRef.current) {
         setFormError(
-          "제출 결과를 확인하지 못했어요. 글을 보관하고 같은 내용으로 다시 제출해 주세요.",
+          "제출 응답이 끊겼어요. 아래 버튼으로 선생님께 접수됐는지 확인해 주세요.",
         );
       }
     } finally {
@@ -721,6 +781,15 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
               {submissionNotice}
             </p>
           )}
+          {canReadReceipt && pending && !isSubmitting && (
+            <div className="notice">
+              {receiptCheck === "checking" && <p role="status">접수 결과를 확인하고 있어요…</p>}
+              {receiptCheck === "unconfirmed" && <p role="status">아직 이 요청의 접수가 확인되지 않았어요. 다시 확인하거나 같은 글을 제출할 수 있어요.</p>}
+              {receiptCheck === "offline" && <p role="status">접수 결과를 읽지 못했어요. 연결이 돌아오면 다시 확인해 주세요.</p>}
+              <button type="button" className="button button-outline" disabled={receiptCheck === "checking"}
+                onClick={() => void checkReceipt(pending)}>접수 결과 확인</button>
+            </div>
+          )}
           {navigationNotice && (
             <p className="form-status" role="status" aria-live="polite">
               {navigationNotice}
@@ -746,6 +815,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
               disabled={
                 !canWrite ||
                 isSubmitting ||
+                receiptCheck === "checking" ||
                 isNavigating ||
                 awaitingReview ||
                 unchangedFromSubmission

@@ -1,5 +1,6 @@
 import { lockPersonalDrafts } from "./personal-draft-vault";
 import { z } from "zod";
+import { submissionRecoveryPrefix } from "./submission-recovery";
 const prefix = "bookforest.recovery.v1:";
 const schema = z
   .object({
@@ -42,7 +43,8 @@ export function clearDraftRecovery() {
       const k = sessionStorage.key(i);
       if (
         k?.startsWith(prefix) ||
-        k?.startsWith("bookforest.reading-recovery:")
+        k?.startsWith("bookforest.reading-recovery:") ||
+        k?.startsWith(submissionRecoveryPrefix)
       )
         sessionStorage.removeItem(k);
     }

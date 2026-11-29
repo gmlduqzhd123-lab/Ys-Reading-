@@ -2,7 +2,7 @@ import "server-only";
 import { requireProfile } from "./auth";
 import { createClient } from "./supabase/server";
 import { z } from "zod";
-import type { TodayState, TodayTask, ReviewState } from "./learning-queues";
+import { reviewFilters, type TodayState, type TodayTask, type ReviewState } from "./learning-queues";
 import type { Assignment, Classroom, DashboardData, Draft, Submission } from "./data";
 
 const priority: Record<string, number> = { revision: 0, draft: 1, new: 2, waiting: 3, completed: 4 };
@@ -89,18 +89,25 @@ export async function loadReviewQueue(
   classroom?: string,
   kind?: string,
   page = 1,
+  params: Record<string, string | undefined> = {},
 ): Promise<ReviewState> {
   const p = await requireProfile();
   if (p.role !== "teacher") throw Error("선생님 계정에서 확인해 주세요.");
+  const recordKind = kind === "reading" ? "reading" : "writing";
+  const filters = reviewFilters(params, recordKind);
   const c = await createClient(),
-    r = await c.rpc("review_queue_state", {
+    r = await c.rpc("review_queue_filtered", {
       p_classroom: z.uuid().safeParse(classroom).success ? classroom : null,
-      p_kind: kind === "reading" ? "reading" : "writing",
+      p_kind: recordKind,
       p_page: Math.max(1, Math.min(100000, Math.trunc(page) || 1)),
+      p_student: filters.student,
+      p_mission: filters.mission,
+      p_wait_days: filters.waitDays,
+      p_version: filters.version,
     });
   if (r.error || !r.data)
     throw Error(
       "학생 확인함을 읽지 못했어요. 담당 학급과 연결을 확인해 주세요.",
     );
-  return r.data as ReviewState;
+  return { ...r.data, filters } as ReviewState;
 }

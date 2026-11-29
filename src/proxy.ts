@@ -43,6 +43,8 @@ export const config = {
     "/start/:path*",
     "/account/:path*",
     "/api/account/password",
+    "/api/submission-receipt",
+    "/api/record-detail",
     "/operations/:path*",
     "/collaboration/:path*",
     "/reports/:path*",
