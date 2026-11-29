@@ -247,6 +247,61 @@ describe("scoped staff permissions and handover", () => {
       await forbidden(db, () => rpc("growth_report_state", [cls, student])),
     ).toContain("BF_FORBIDDEN");
   });
+  it("limits submission history to the author, owner and current learning delegates", async () => {
+    const mission = randomUUID();
+    await db.query(
+      "insert into public.missions(id,slug,title,theme,grade_band,prompt,description,minutes) values($1,'scoped-writing','글쓰기','empathy','3-4','생각을 써요','질문을 읽어요',10)",
+      [mission],
+    );
+    await db.query(
+      `with pairs(classroom,student) as (values($1::uuid,$2::uuid),($3::uuid,$4::uuid)),
+       placements as (insert into public.assignments(classroom_id,mission_id,mission_snapshot)
+         select classroom,$5,'{"title":"글쓰기 흐름"}' from pairs returning id,classroom_id)
+       insert into public.submissions(assignment_id,student_id,title,body,version,request_id)
+       select placements.id,pairs.student,'합성 제출판','합성 학생 글',version,gen_random_uuid()
+       from placements join pairs on pairs.classroom=placements.classroom_id cross join generate_series(1,2) version`,
+      [cls, student, foreign, peer, mission],
+    );
+    const visible = async () => (await db.query(
+      "select student_id,version from public.submissions order by version",
+    )).rows;
+    const ownVersions = [{ student_id: student, version: 1 }, { student_id: student, version: 2 }];
+
+    await asUser(db, student);
+    expect(await visible()).toEqual(ownVersions);
+    await asUser(db, owner);
+    expect(await visible()).toEqual(ownVersions);
+    await invite(admin, ["students"]);
+    expect(await visible()).toEqual([]);
+    await invite(reader, ["read"]);
+    expect(await visible()).toEqual(ownVersions);
+
+    await db.exec("reset role");
+    await db.query("update public.profiles set consent_status='pending' where id=$1", [student]);
+    await asUser(db, reader);
+    expect(await visible()).toEqual([]);
+    await db.exec("reset role");
+    await db.query("update public.profiles set consent_status='verified' where id=$1", [student]);
+    await asUser(db, owner);
+    await command("revoke_staff", { classroom: cls, target: reader, revision: 1 });
+    await asUser(db, reader);
+    expect(await visible()).toEqual([]);
+
+    await db.exec("reset role");
+    await db.query(
+      "insert into private.recovery_denials(student_id,classroom_id,kind) values($1,$2,'enrollment')",
+      [student, cls],
+    );
+    await asUser(db, owner);
+    expect(await visible()).toEqual([]);
+    await asUser(db, student);
+    expect(await visible()).toEqual([]);
+    await asUser(db, other);
+    expect(await visible()).toEqual([{ student_id: peer, version: 1 }, { student_id: peer, version: 2 }]);
+    await db.exec("reset role;update private.recovery_state set held=true");
+    await asUser(db, other);
+    expect(await visible()).toEqual([]);
+  });
   it("student administration does not grant access to writing and can only create scoped account jobs", async () => {
     await invite(admin, ["students"]);
     expect(

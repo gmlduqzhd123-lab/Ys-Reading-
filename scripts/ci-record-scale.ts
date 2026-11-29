@@ -29,7 +29,9 @@ const baselineQueue = fs.readFileSync("supabase/migrations/20261129041059_classr
   .match(/create function public\.review_queue_filtered\([\s\S]+?end \$\$;/)?.[0]
   .replace("public.review_queue_filtered(", "pg_temp.review_queue_before(");
 if (!baselineQueue) throw Error("QUEUE_BASELINE_MISSING");
-const sql = `begin;set local statement_timeout='15s';
+// Each DO measures several calls. Allow time for the whole batch while enforcing
+// the per-call budgets below. Hosted Supabase runs these queries with JIT off.
+const sql = `begin;set local statement_timeout='45s';set local jit=off;
 insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought) select '${f.classroom}','${f.mobile.id}',jsonb_build_object('title','CI-SCALE-'||n),'2025-01-01'::date+(n%365),'reading',repeat('합성 누적 자료입니다. ',30) from generate_series(1,30000)n;
 insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought,created_at)
 select '${f.classroom}','${f.mobile.id}',jsonb_build_object('title','CI-QUEUE-'||n),'2025-01-01','completed',
@@ -63,6 +65,7 @@ end $$;reset role;select jsonb_build_object('engine','isolated-native-PostgreSQL
 const writingSql = `
 begin;
 set local statement_timeout='45s';
+set local jit=off;
 create temp table scale_writing_classes as
 select scope,gen_random_uuid() id,
   case when scope=3 then '${f.accounts[0].id}'::uuid else '${f.accounts[1].id}'::uuid end owner
@@ -133,39 +136,50 @@ reset role;
 select jsonb_build_object('syntheticSubmissions',30000,'fixtureClassrooms',3,
   'metrics',(select jsonb_agg(to_jsonb(x)) from scale_writing_metrics x));
 rollback;`;
-let output: string;
-try {
-  output = execFileSync(
-    "docker",
-    [
-      "exec",
-      "-i",
-      "supabase_db_bookforest",
-      "psql",
-      "-U",
-      "postgres",
-      "-d",
-      "postgres",
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-Atq",
-    ],
-    {
-      input: sql + "\n" + writingSql,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: 120000,
-      maxBuffer: 100000,
-    },
-  );
-} catch (error) {
-  const detail = String((error as { stderr?: unknown }).stderr ?? "");
-  const code = detail.match(
-    /\b(?:BF_|WORKSHOP_|SCALE_|OVERVIEW_)[A-Z0-9_]+\b/,
-  )?.[0];
-  throw Error(code ?? "RECORD_SCALE_SQL_FAILED");
+function measure(input: string, track: "READING" | "WRITING") {
+  try {
+    const output = execFileSync(
+      "docker",
+      [
+        "exec",
+        "-i",
+        "supabase_db_bookforest",
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        "postgres",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-v",
+        "VERBOSITY=verbose",
+        "-Atq",
+      ],
+      {
+        input,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+        timeout: 120000,
+        maxBuffer: 100000,
+      },
+    );
+    return JSON.parse(output.trim());
+  } catch (error) {
+    const detail = String((error as { stderr?: unknown }).stderr ?? "");
+    const code =
+      detail.match(/\b(?:BF_|WORKSHOP_|SCALE_|OVERVIEW_)[A-Z0-9_]+\b/)?.[0] ??
+      detail.match(/ERROR:\s+([A-Z0-9]{5}):/)?.[1] ??
+      "SQL_FAILED";
+    throw Error(track + "_RECORD_SCALE_" + code);
+  }
 }
-const [reading, writing] = output.trim().split("\n").map(line => JSON.parse(line));
+const reading = measure(sql, "READING");
+const writing = measure(writingSql, "WRITING");
 console.log(JSON.stringify({ ...reading, writing }));
-if ([...reading.metrics, ...writing.metrics].some((m: { ms: number }) => m.ms > 10000))
-  throw Error("SCALE_LATENCY_BUDGET_EXCEEDED");
+type Measurement = { scenario: string; ms: number };
+const overBudget = [
+  ...reading.metrics.filter((m: Measurement) => m.ms > 10000),
+  // The production authenticated role's statement timeout is eight seconds.
+  ...writing.metrics.filter((m: Measurement) => m.ms >= 8000),
+].map((m: Measurement) => m.scenario);
+if (overBudget.length) throw Error("SCALE_LATENCY_BUDGET_EXCEEDED:" + overBudget.join(","));
