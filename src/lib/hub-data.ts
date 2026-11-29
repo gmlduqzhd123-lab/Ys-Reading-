@@ -4,6 +4,19 @@ import { createClient } from "./supabase/server";
 import type { Classroom, Submission, Draft } from "./data";
 import type { Book } from "./hub";
 import { metadataPages } from "./metadata-pages";
+import { exportKind, type ExportKind } from "./export-selection";
+
+const exportSources = {
+  reading: { table: "reading_logs", columns: "id,student_id,title:book->>title,read_on" },
+  writing: { table: "submissions", columns: "id,student_id,title,version" },
+  drafts: { table: "drafts", columns: "id,student_id,title" },
+} as const;
+
+export type ExportList = {
+  kind: ExportKind;
+  rows: { id: string; title: string; meta: string; student: string }[];
+  hasNext: boolean;
+};
 
 export type HubRow = {
   id: string;
@@ -57,13 +70,14 @@ export interface HubData {
   truncated: string[];
   page: number;
   hasNext: boolean;
-  exportNext: Record<"reading" | "writing" | "drafts", boolean>;
+  exportList?: ExportList;
 }
 export async function loadHub(
   requestedPage = 1,
   activeTab = "reading",
   classroom = "",
   readingRecord?: string,
+  requestedExportKind?: string,
 ): Promise<HubData> {
   const page = Number.isSafeInteger(requestedPage)
     ? Math.min(10000, Math.max(1, requestedPage))
@@ -85,7 +99,6 @@ export async function loadHub(
     review: ["reading_logs"],
     exhibitions: ["plaza_posts"],
     reading: ["reading_logs"],
-    exports: ["reading_logs", "submissions", "drafts"],
     growth: ["activity_events", "achievement_badges"],
     plaza: ["plaza_posts"],
     economy: ["shop_items", "shop_orders", "economy_ledger"],
@@ -93,13 +106,18 @@ export async function loadHub(
   };
   const activeTables = new Set(nextTables[activeTab] ?? nextTables.reading);
   const profile = await requireProfile();
+  const kind = exportKind(requestedExportKind, profile.role === "teacher");
+  const exportSource = activeTab === "exports" ? exportSources[kind] : null;
   const needed: Record<string, string[]> = {
     reading: [
       "reading_logs",
       "profiles",
       ...(profile.role === "student" ? ["drafts", "submissions"] : []),
     ],
-    exports: ["reading_logs", "submissions", "drafts", "profiles"],
+    exports: [
+      exportSources[kind].table,
+      ...(profile.role === "teacher" ? ["profiles"] : []),
+    ],
     growth: [
       "character_profiles",
       "class_economy",
@@ -169,12 +187,11 @@ export async function loadHub(
         !needed[activeTab].includes(table)
       )
         return { table, data: [], error: null };
-      const fields =
-        table === "grade_groups"
-          ? "id,name,owner_id,created_at"
-          : classroom && ["drafts", "submissions"].includes(table)
-            ? "*,assignments!inner(classroom_id)"
-            : "*";
+      const assignmentRecord = table === "drafts" || table === "submissions";
+      let fields = table === "grade_groups" ? "id,name,owner_id,created_at" : "*";
+      if (exportSource?.table === table) fields = exportSource.columns;
+      if (exportSource && table === "profiles") fields = "id,display_name";
+      if (classroom && assignmentRecord) fields += ",assignments!inner(classroom_id)";
       let query = client
         .from(table)
         .select(fields)
@@ -192,7 +209,7 @@ export async function loadHub(
         for (const key of keys[table] ?? ["id"]) query = query.order(key);
       }
       if (classroom) {
-        if (["drafts", "submissions"].includes(table))
+        if (assignmentRecord)
           query = query.eq("assignments.classroom_id", classroom);
         else if (
           ![
@@ -229,12 +246,23 @@ export async function loadHub(
       0,
       pagedTables.has(table) ? 100 : undefined,
     ) as unknown as HubRow[];
-  const summary = missing || light ? null : await client.rpc("hub_summary");
+  const summary = missing || light || exportSource ? null : await client.rpc("hub_summary");
   if (summary?.error)
     throw new Error(
       "성장·지갑 합계를 불러오지 못했습니다. 새 데이터베이스 구성을 확인해 주세요.",
     );
   const more = new Set(results.filter(r => (r.data?.length ?? 0) > 100).map(r => r.table));
+  const exportList: ExportList | undefined = exportSource ? {
+    kind,
+    rows: rows(exportSource.table).map(row => ({
+      id: row.id,
+      student: row.student_id,
+      title: String(row.title || (kind === "drafts" ? "작성 중인 글" : "제목 없는 기록")),
+      meta: kind === "reading" ? String(row.read_on) :
+        kind === "writing" ? `${row.version}번째 글` : "작성 중인 초안",
+    })),
+    hasNext: more.has(exportSource.table),
+  } : undefined;
   return {
     selectedClassroom: classroom,
     availableClasses: rows("classrooms") as unknown as Classroom[],
@@ -243,7 +271,7 @@ export async function loadHub(
     classes: (rows("classrooms") as unknown as Classroom[]).filter(
       (c) => !classroom || c.id === classroom,
     ),
-    logs: rows("reading_logs") as ReadingLog[],
+    logs: exportSource ? [] : rows("reading_logs") as ReadingLog[],
     posts: rows("plaza_posts"),
     groups: rows("grade_groups") as unknown as HubData["groups"],
     members: rows("grade_members"),
@@ -260,13 +288,13 @@ export async function loadHub(
     character:
       (rows("character_profiles")[0] as unknown as HubData["character"]) ??
       null,
-    submissions: rows("submissions") as unknown as Submission[],
-    drafts: rows("drafts") as unknown as Draft[],
+    submissions: exportSource ? [] : rows("submissions") as unknown as Submission[],
+    drafts: exportSource ? [] : rows("drafts") as unknown as Draft[],
     totals: summary?.data ?? { xp: 0, balances: {} },
     schemaReady: !missing,
     page,
     hasNext: [...more].some(table => activeTables.has(table)),
-    exportNext: { reading: more.has("reading_logs"), writing: more.has("submissions"), drafts: more.has("drafts") },
+    exportList,
     truncated: [],
   };
 }

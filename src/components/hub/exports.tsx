@@ -2,25 +2,34 @@
 import { GoogleConnectionCheck } from "./google-connection-check";
 import { BatchExports } from "./batch-exports";
 import Link from "next/link";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, useTransition, type MouseEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import type { HubData } from "@/lib/hub-data";
+import type { ExportList, HubData } from "@/lib/hub-data";
 import { Empty, Panel } from "./shared";
 import { googleCallbackNotice } from "@/lib/google-errors";
-import { exportSelectionKey, exportSelectionLimit } from "@/lib/export-selection";
+import {
+  exportKind,
+  exportReturnKey,
+  exportSelectionKey,
+  exportSelectionLimit,
+  readExportReturn,
+  type ExportKind,
+} from "@/lib/export-selection";
 import { restoreExportSelection } from "@/app/hub/export-selection-actions";
 import { hubHref } from "@/lib/hub-navigation";
 
 type ExportMethod = "file" | "google" | "batch";
-type ExportKind = "reading" | "writing" | "drafts";
 type SelectedRecord = { id: string; title: string };
+const defaultTitle = "나의 책숲 기록";
 
 export function Exports({
   data,
+  list,
   google,
   googleNotice,
 }: {
   data: HubData;
+  list: ExportList;
   google: { configured: boolean; connected: boolean };
   googleNotice?: string;
 }) {
@@ -29,49 +38,28 @@ export function Exports({
   const requestedMethod = params.get("exportMode");
   const requestedKind = params.get("exportKind");
   const teacher = data.profile.role === "teacher";
+  const { kind, rows, hasNext } = list;
   const [interactive, setInteractive] = useState(false);
   useEffect(() => setInteractive(true), []);
-  const [kind, setKind] = useState<ExportKind>(() => {
-    if (requestedKind === "writing" || (!teacher && requestedKind === "drafts")) return requestedKind;
-    return "reading";
-  }),
-    [selected, setSelected] = useState<SelectedRecord[]>([]),
-    [title, setTitle] = useState("나의 책숲 기록"),
+  const [isNavigating, startTransition] = useTransition();
+  const [selection, setSelection] = useState<{ kind: ExportKind; records: SelectedRecord[] }>({ kind, records: [] }),
+    [title, setTitle] = useState(defaultTitle),
     [message, setMessage] = useState(""),
     [url, setUrl] = useState(""),
     [busy, setBusy] = useState(false),
     [includeNames, setIncludeNames] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [restoreFailed, setRestoreFailed] = useState(false);
-  const canRestore = teacher && !!googleNotice && ["connected", "cancelled", "school-policy", "expired", "configuration", "failed"].includes(googleNotice);
-  const [restoring, setRestoring] = useState(canRestore);
+  const [restoring, setRestoring] = useState(true);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
   const [requiresReconnect, setRequiresReconnect] = useState(false);
   const connectionNotice = googleCallbackNotice(
     googleNotice,
     google.connected && !requiresReconnect,
   );
   const key = useRef<Record<string, string>>({});
-  const rows =
-    kind === "reading"
-      ? data.logs.map((l) => ({
-          id: l.id,
-          title: l.book.title,
-          meta: l.read_on,
-          student: l.student_id,
-        }))
-      : kind === "drafts"
-        ? data.drafts.map((d) => ({
-            id: d.id,
-            title: d.title || "작성 중인 글",
-            meta: "작성 중인 초안",
-            student: d.student_id,
-          }))
-        : data.submissions.map((s) => ({
-            id: s.id,
-            title: s.title,
-            meta: `${s.version}번째 글`,
-            student: s.student_id,
-          }));
+  const selected = selection.kind === kind ? selection.records : [];
+  const studentNames = new Map(data.students.map(person => [person.id, person.display_name]));
   const [method, setMethod] = useState<ExportMethod>(() => {
     if (requestedMethod === "batch") return "batch";
     if (teacher && (requestedMethod === "google" || (!requestedMethod && googleNotice === "connected"))) return "google";
@@ -80,19 +68,41 @@ export function Exports({
   const [batchOpened, setBatchOpened] = useState(method === "batch");
   const classroom = data.selectedClassroom ?? "";
   const owner = data.profile.id;
-  const selectionKey = exportSelectionKey(owner, classroom, data.page);
-  const connectHref = "/api/google/connect?" + new URLSearchParams({ classroom, page: String(data.page) });
+  const selectionKey = exportSelectionKey(owner, classroom);
+  const entry = useRef({
+    notice: googleNotice,
+    page: data.page,
+    kind,
+    requestedKind,
+    method,
+    readableClassrooms: new Set(data.staffClasses?.filter(item => item.read).map(item => item.id)),
+  });
+  const connectHref = "/api/google/connect?" + new URLSearchParams({ classroom, page: String(data.page), kind });
   useEffect(() => {
-    if (!canRestore) {
-      setRestoring(false);
-      return;
-    }
     let active = true;
     async function restore() {
       setRestoring(true);
       setRestoreFailed(false);
       try {
-        const raw = sessionStorage.getItem(selectionKey);
+        const { notice, page, readableClassrooms } = entry.current;
+        const isGoogleReturn = teacher && !!notice;
+        const legacyKey = isGoogleReturn ? exportSelectionKey(owner, classroom, page) : null;
+        const returnKey = exportReturnKey(owner);
+        const scope = notice === "expired" && isGoogleReturn
+          ? readExportReturn(sessionStorage.getItem(returnKey), Date.now())
+          : null;
+        if (isGoogleReturn) sessionStorage.removeItem(returnKey);
+        const restoreScope = scope && (!scope.classroom || readableClassrooms.has(scope.classroom)) ? scope : null;
+        const replacePage = (nextClassroom: string, nextPage: number, nextKind: ExportKind) =>
+          startTransition(() => router.replace(hubHref("exports", nextClassroom, {
+            google: notice ?? "", page: nextPage, exportMode: entry.current.method, exportKind: nextKind,
+          }), { scroll: false }));
+        if (restoreScope && restoreScope.classroom !== classroom) {
+          replacePage(restoreScope.classroom, restoreScope.page, exportKind(restoreScope.kind, teacher));
+          return;
+        }
+        const stored = sessionStorage.getItem(selectionKey);
+        const raw = stored ?? (legacyKey && sessionStorage.getItem(legacyKey));
         if (!raw) return;
         const saved = await restoreExportSelection(owner, classroom, raw);
         if (!active) return;
@@ -100,16 +110,22 @@ export function Exports({
           setRestoreFailed(true);
           return;
         }
-        sessionStorage.removeItem(selectionKey);
-        if (!saved) return;
-        setKind(saved.kind);
+        if (legacyKey && !stored) sessionStorage.removeItem(legacyKey);
+        if (!saved) {
+          sessionStorage.removeItem(selectionKey);
+          return;
+        }
+        if (!isGoogleReturn && entry.current.requestedKind && saved.kind !== entry.current.kind) return;
+        const nextPage = restoreScope?.page ?? page;
+        if (saved.kind !== entry.current.kind || nextPage !== page) replacePage(classroom, nextPage, saved.kind);
+        setSelection({ kind: saved.kind, records: saved.records });
         setTitle(saved.title);
-        setSelected(saved.records);
+        setSavedAt(saved.savedAt);
         setIncludeNames(false);
         key.current = {};
         setMessage(saved.omitted
           ? "지금 내보낼 수 있는 기록을 불러왔어요. 선택 목록을 확인해 주세요."
-          : "연결 전에 선택한 기록과 제목을 불러왔어요.");
+          : "이전에 선택한 기록과 제목을 불러왔어요.");
       } catch {
         if (active) setRestoreFailed(true);
       } finally {
@@ -118,12 +134,33 @@ export function Exports({
     }
     void restore();
     return () => { active = false; };
-  }, [canRestore, classroom, owner, selectionKey, restoreAttempt]);
+  }, [classroom, owner, router, selectionKey, teacher, restoreAttempt]);
+
+  useEffect(() => {
+    if (restoring || restoreFailed || isNavigating || selection.kind !== kind || savedAt === null) return;
+    try {
+      if (!selection.records.length && title === defaultTitle) sessionStorage.removeItem(selectionKey);
+      else sessionStorage.setItem(selectionKey, JSON.stringify({
+        kind, title, role: teacher ? "teacher" : "student",
+        ids: selection.records.map(record => record.id), savedAt,
+      }));
+    } catch {}
+  }, [kind, selection, teacher, title, savedAt, restoring, restoreFailed, isNavigating, selectionKey]);
+
+  function editSelection() {
+    setRestoreFailed(false);
+    setSavedAt(Date.now());
+    key.current = {};
+  }
 
   function rememberSelection(event: MouseEvent<HTMLAnchorElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || kind === "drafts") return;
     try {
-      sessionStorage.setItem(selectionKey, JSON.stringify({ kind, title, ids: selected.map(record => record.id), savedAt: Date.now() }));
+      const timestamp = Date.now();
+      sessionStorage.setItem(selectionKey, JSON.stringify({
+        kind, title, role: "teacher", ids: selected.map(record => record.id), savedAt: timestamp,
+      }));
+      sessionStorage.setItem(exportReturnKey(owner), JSON.stringify({ classroom, page: data.page, kind, savedAt: timestamp }));
     } catch {}
   }
   async function download(format: string) {
@@ -198,20 +235,21 @@ export function Exports({
   }
 
   function chooseKind(value: ExportKind) {
-    setKind(value);
-    setSelected([]);
-    key.current = {};
-    if (data.page > 1)
-      router.push(hubHref("exports", classroom, { exportMode: method, exportKind: value }), { scroll: false });
+    setSelection({ kind: value, records: [] });
+    setMessage("");
+    setUrl("");
+    editSelection();
+    startTransition(() => router.push(hubHref("exports", classroom, { exportMode: method, exportKind: value }), { scroll: false }));
   }
 
   function selectRecord(record: SelectedRecord, chosen: boolean) {
-    setSelected(old => {
-      if (!chosen) return old.filter(item => item.id !== record.id);
-      if (old.length >= exportSelectionLimit || old.some(item => item.id === record.id)) return old;
-      return [...old, { id: record.id, title: record.title }];
+    setSelection(old => {
+      const records = old.kind === kind ? old.records : [];
+      if (!chosen) return { kind, records: records.filter(item => item.id !== record.id) };
+      if (records.length >= exportSelectionLimit || records.some(item => item.id === record.id)) return old;
+      return { kind, records: [...records, { id: record.id, title: record.title }] };
     });
-    key.current = {};
+    editSelection();
   }
 
   async function disconnect(revoke: boolean) {
@@ -238,7 +276,7 @@ export function Exports({
     ...(teacher ? [{ value: "google", label: "Google Drive" }] as const : []),
     { value: "batch", label: teacher ? "학급 묶음" : "기간별 묶음" },
   ] as const;
-  const canSelect = interactive && !busy && !restoring;
+  const canSelect = interactive && !busy && !restoring && !isNavigating;
   const canDownload = canSelect && selected.length > 0 && !!title.trim();
   return (
     <>
@@ -265,6 +303,7 @@ export function Exports({
                   {!teacher && <option value="drafts">작성 중인 글 · 내 초안</option>}
                 </select>
               </label>
+              {isNavigating && <p role="status">선택한 종류의 기록을 읽고 있어요…</p>}
               {!rows.length ? <Empty>아직 내보낼 기록이 없습니다.</Empty> : (
                 <div className="export-record-list" role="region" aria-label="내보낼 기록 선택" tabIndex={0}>
                   {rows.map(row => {
@@ -276,21 +315,21 @@ export function Exports({
                         {position >= 0 && <strong>{position + 1}.</strong>}
                         <span>
                           {row.title}
-                          <small> · {row.meta}{teacher ? ` · ${data.students.find(person => person.id === row.student)?.display_name ?? "학생"}` : ""}</small>
+                          <small> · {row.meta}{teacher ? ` · ${studentNames.get(row.student) ?? "학생"}` : ""}</small>
                         </span>
                       </label>
                     );
                   })}
                 </div>
               )}
-              {!restoring && (data.page > 1 || data.exportNext[kind]) && (
+              {!restoring && (data.page > 1 || hasNext) && (
                 <nav className="hub-row export-pages" aria-label="내보낼 기록 페이지">
                   {data.page > 1 && (
                     <Link className="button button-outline" scroll={false} prefetch={false}
                       href={hubHref("exports", classroom, { page: data.page - 1, exportKind: kind, exportMode: method })}>이전 기록</Link>
                   )}
                   <p aria-current="page">{data.page}페이지</p>
-                  {data.exportNext[kind] && (
+                  {hasNext && (
                     <Link className="button button-outline" scroll={false} prefetch={false}
                       href={hubHref("exports", classroom, { page: data.page + 1, exportKind: kind, exportMode: method })}>다음 기록</Link>
                   )}
@@ -315,8 +354,8 @@ export function Exports({
                   </ol>
                 </details>
               )}
-              {restoring && <p role="status">연결 전에 선택한 기록을 확인하고 있어요…</p>}
-              {canRestore && restoreFailed && (
+              {restoring && <p role="status">이전에 선택한 기록을 확인하고 있어요…</p>}
+              {restoreFailed && (
                 <p role="status">
                   이전 선택을 불러오지 못했어요.{" "}
                   <button type="button" className="button button-outline" disabled={!canSelect}
@@ -326,7 +365,7 @@ export function Exports({
               <label className="field">
                 기록장·작품집 제목
                 <input disabled={!canSelect} value={title} maxLength={100} required
-                  onChange={(e) => { setTitle(e.target.value); key.current = {}; }} />
+                  onChange={(e) => { setTitle(e.target.value); editSelection(); }} />
               </label>
               <label className="hub-check">
                 <input type="checkbox" disabled={!canSelect} checked={includeNames}

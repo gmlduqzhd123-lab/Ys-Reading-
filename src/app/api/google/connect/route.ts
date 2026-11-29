@@ -14,12 +14,13 @@ export async function GET(request: NextRequest) {
     );
   let classroom = "";
   const rawPage = Number(request.nextUrl.searchParams.get("page") ?? "1");
-  const page = Number.isSafeInteger(rawPage) && rawPage > 1 && rawPage <= 100000 ? rawPage : undefined;
+  const page = Number.isSafeInteger(rawPage) && rawPage > 1 && rawPage <= 10000 ? rawPage : undefined;
+  const kind = request.nextUrl.searchParams.get("kind") === "writing" ? "writing" : "reading";
   try {
     classroom = await activeClassroom(p.id, request.nextUrl.searchParams.get("classroom") ?? undefined);
-    return NextResponse.redirect(await googleStart(p.id, classroom, page));
+    return NextResponse.redirect(await googleStart(p.id, { classroom, page, kind }));
   } catch {
-    return NextResponse.redirect(new URL(hubHref("exports", classroom, { google: "configuration", ...(page ? { page } : {}) }),
+    return NextResponse.redirect(new URL(hubHref("exports", classroom, { google: "configuration", exportKind: kind, ...(page ? { page } : {}) }),
       appOrigin(request.url, request.headers.get("host"))));
   }
 }

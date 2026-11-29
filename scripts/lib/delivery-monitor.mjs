@@ -21,27 +21,49 @@ export const deliveryLabels = {
     "GitHub 점검이 진행 중입니다. 알림 단계 완료를 기다립니다.",
 };
 const repo = "gmlduqzhd123-lab/Ys-Reading-";
+const availabilityRuns = "/actions/workflows/availability.yml/runs";
+
+async function getGithubData(path, fetcher) {
+  const r = await fetcher("https://api.github.com/repos/" + repo + path, {
+    headers: { Accept: "application/vnd.github+json" },
+    signal: AbortSignal.timeout(10000),
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (r.status === 429 || (r.status === 403 &&
+    (r.headers.get("x-ratelimit-remaining") === "0" || r.headers.has("retry-after"))))
+    throw Error("GITHUB_RATE_LIMITED");
+  if (!r.ok) throw Error("GITHUB_STATUS_UNAVAILABLE");
+  return r.json();
+}
+
+export async function probeGithubSchedule({ fetcher = fetch, now = Date.now() } = {}) {
+  try {
+    const list = await getGithubData(availabilityRuns + "?branch=main&event=schedule&per_page=5", fetcher);
+    const starts = (list.workflow_runs ?? [])
+      .filter(r => r.head_branch === "main" && r.event === "schedule" &&
+        ["in_progress", "completed"].includes(r.status))
+      .map(r => Date.parse(r.run_started_at ?? r.created_at ?? ""))
+      .filter(at => Number.isFinite(at) && at <= now + 60000)
+      .sort((a, b) => b - a);
+    if (!starts.length) return null;
+    const [latest, previous] = starts;
+    return {
+      startedAt: new Date(latest).toISOString(),
+      gapMinutes: previous === undefined ? null : Math.floor((latest - previous) / 60000),
+      elapsedMinutes: Math.max(0, Math.floor((now - latest) / 60000)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function probeGithubDelivery({
   fetcher = fetch,
   now = Date.now(),
 } = {}) {
-  const get = async (p) => {
-    const r = await fetcher("https://api.github.com/repos/" + repo + p, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(10000),
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (r.status === 429 || (r.status === 403 && (
-      r.headers.get("x-ratelimit-remaining") === "0" || r.headers.has("retry-after")
-    ))) throw Error("GITHUB_RATE_LIMITED");
-    if (!r.ok) throw Error("GITHUB_STATUS_UNAVAILABLE");
-    return r.json();
-  };
   try {
-    const list = await get(
-      "/actions/workflows/availability.yml/runs?per_page=5",
-    );
+    const list = await getGithubData(availabilityRuns + "?per_page=5", fetcher);
     const runs = (list.workflow_runs ?? []).filter(
       (r) =>
         r.head_branch === "main" &&
@@ -63,9 +85,7 @@ export async function probeGithubDelivery({
         runId: latest.id,
         notifiedAt: null,
       };
-    const jobs = await get(
-      "/actions/runs/" + completed.id + "/jobs?per_page=100",
-    );
+    const jobs = await getGithubData("/actions/runs/" + completed.id + "/jobs?per_page=100", fetcher);
     const job = jobs.jobs?.find((j) => j.name === "public-service");
     const required = [
       "Notify one incident and its recovery",

@@ -88,7 +88,9 @@ describe("external API gates after account/session changes", () => {
           }),
         ),
       ]);
-      expect(responses.map((r) => r.status)).toEqual([403, 403, 403, 401, 401]);
+      expect(responses.map((r) => r.status)).toEqual([
+        403, "session_fresh" in flags ? 307 : 403, 403, 401, 401,
+      ]);
       for (const fn of [
         state.start,
         state.callback,
@@ -101,7 +103,21 @@ describe("external API gates after account/session changes", () => {
   );
   it("allows a ready teacher to start their own OAuth flow", async () => {
     expect((await connect(connectRequest(2))).status).toBe(307);
-    expect(state.start).toHaveBeenCalledWith("teacher", classId, 2);
+    expect(state.start).toHaveBeenCalledWith("teacher", { classroom: classId, page: 2, kind: "reading" });
+  });
+  it("sends an expired bookforest session to teacher login without exchanging the OAuth code", async () => {
+    state.profile = null;
+    const r = await callback(new NextRequest(
+      "http://127.0.0.1:3086/api/google/callback?code=private-code&state=opaque-state",
+    ));
+    expect(r.status).toBe(307);
+    const location = new URL(r.headers.get("location")!);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("mode")).toBe("teacher");
+    expect(location.searchParams.get("notice")).toBe("export-relogin");
+    expect(location.searchParams.get("next")).toBe("/hub?tab=exports&google=expired");
+    expect(location.href).not.toContain("private-code");
+    expect(state.callback).not.toHaveBeenCalled();
   });
   it("returns a canceled OAuth flow to exports without exposing its state", async () => {
     state.cancel.mockResolvedValue({ classroom: classId, page: 2 });
@@ -113,7 +129,7 @@ describe("external API gates after account/session changes", () => {
     expect(state.cancel).toHaveBeenCalledWith("teacher", "opaque-state");
     expect(r.status).toBe(307);
     expect(r.headers.get("location")).toBe(
-      "http://127.0.0.1:3086/hub?tab=exports&google=cancelled&page=2&classroom=" + classId,
+      "http://127.0.0.1:3086/hub?tab=exports&classroom=" + classId + "&google=cancelled&page=2",
     );
   });
   it("returns an expired callback to a safe reconnect page", async () => {
@@ -129,11 +145,11 @@ describe("external API gates after account/session changes", () => {
     expect(r.headers.get("location")).not.toContain("private-code");
   });
   it("returns a ready teacher to the authorized class saved in Google state", async () => {
-    state.callback.mockResolvedValue({ classroom: classId, page: 2 });
+    state.callback.mockResolvedValue({ classroom: classId, page: 2, kind: "writing" });
     const r = await callback(new NextRequest(
       "http://127.0.0.1:3086/api/google/callback?code=private-code&state=opaque-state",
     ));
-    expect(r.headers.get("location")).toBe("http://127.0.0.1:3086/hub?tab=exports&google=connected&page=2&classroom=" + classId);
+    expect(r.headers.get("location")).toBe("http://127.0.0.1:3086/hub?tab=exports&classroom=" + classId + "&google=connected&page=2&exportKind=writing");
   });
   it("publishes menu flags for the selected classroom only", async () => {
     state.rpc.mockResolvedValue({ data: { classes: [

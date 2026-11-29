@@ -7,6 +7,7 @@ import { seal, unseal } from "./token-box";
 import { docxBytes, type ExportBundle } from "./export-documents";
 import { xlsxBytes } from "./export-spreadsheet";
 import { exportJob } from "./google-export-jobs";
+import type { ExportKind } from "./export-selection";
 const TOKEN = "bookforest_google",
   STATE = "bookforest_google_state";
 interface GoogleToken {
@@ -16,13 +17,12 @@ interface GoogleToken {
   expires: number;
   folder?: string;
 }
-interface GoogleState {
+export type GoogleExportScope = { classroom?: string; page?: number; kind?: Exclude<ExportKind, "drafts"> };
+interface GoogleState extends GoogleExportScope {
   uid: string;
   nonce: string;
   verifier: string;
   expires: number;
-  classroom?: string;
-  page?: number;
 }
 function config() {
   const id = process.env.GOOGLE_DRIVE_CLIENT_ID,
@@ -80,7 +80,7 @@ export async function googleConnectionState() {
     return { configured: true, connected: false };
   }
 }
-export async function googleStart(uid: string, classroom?: string, page?: number) {
+export async function googleStart(uid: string, scope: GoogleExportScope = {}) {
   const c = config();
   if (!c) throw new Error("GOOGLE_NOT_CONFIGURED");
   const nonce = randomBytes(24).toString("base64url");
@@ -88,7 +88,7 @@ export async function googleStart(uid: string, classroom?: string, page?: number
   (await cookies()).set(
     STATE,
     seal(
-      { uid, nonce, verifier, expires: Date.now() + 10 * 60000, classroom, page },
+      { uid, nonce, verifier, expires: Date.now() + 10 * 60000, ...scope },
       c.key,
       "google-state",
     ),
@@ -127,11 +127,11 @@ async function consumeState(uid: string, state: string) {
 }
 export async function googleCancel(uid: string, state: string) {
   const { saved } = await consumeState(uid, state);
-  return { classroom: saved.classroom, page: saved.page };
+  return { classroom: saved.classroom, page: saved.page, kind: saved.kind };
 }
 export async function googleCallback(uid: string, code: string, state: string) {
   const { c, jar, saved } = await consumeState(uid, state);
-  const scope = { classroom: saved.classroom, page: saved.page };
+  const scope = { classroom: saved.classroom, page: saved.page, kind: saved.kind };
   try {
     const response = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",

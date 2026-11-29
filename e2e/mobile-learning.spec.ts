@@ -127,6 +127,12 @@ test("mobile authenticated Korean writing, reload, reconnect, export and accessi
   await page
     .getByRole("checkbox", { name: /모바일에서 함께 쓰는 한글/ })
     .check();
+  await page.getByLabel("기록장·작품집 제목").fill("CI 모바일 내 초안");
+  await expect(page.getByText("선택한 기록 1건")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("기록 종류")).toHaveValue("drafts");
+  await expect(page.getByLabel("기록장·작품집 제목")).toHaveValue("CI 모바일 내 초안");
+  await expect(page.getByRole("checkbox", { name: /모바일에서 함께 쓰는 한글/ })).toBeChecked();
   const pendingDownload = page.waitForEvent("download");
   await page
     .getByRole("button", { name: "Word 파일 저장", exact: true })
@@ -134,6 +140,7 @@ test("mobile authenticated Korean writing, reload, reconnect, export and accessi
   const download = await pendingDownload,
     path = await download.path();
   expect(path).not.toBeNull();
+  expect(download.suggestedFilename()).toBe("CI 모바일 내 초안.docx");
   const zip = await JSZip.loadAsync(fs.readFileSync(path!));
   expect(await zip.file("word/document.xml")!.async("text")).toContain(
     "보탠 문장",

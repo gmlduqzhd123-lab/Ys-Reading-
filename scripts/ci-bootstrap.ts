@@ -315,7 +315,7 @@ fixtureSql(reviewRecords.map(record => `
   from auth.users where email='${record.loginId}@students.bookforest.invalid';`).join("\n"));
 const olderExportId = randomUUID();
 fixtureSql(`insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought,created_at)
-  select '${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 페이지 채움 '||n),'2023-03-01','reading','내보내기 이동 검증','2023-03-02'
+  select '${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 페이지 채움 '||n),'2023-03-01','reading',repeat('CI 목록에서 제외하는 긴 본문 ',180),'2023-03-02'
   from generate_series(1,75)n;
   insert into public.reading_logs(id,classroom_id,student_id,book,read_on,status,thought,created_at)
   values ('${olderExportId}','${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 다음 페이지 기록'),

@@ -95,6 +95,8 @@ export async function login(formData: FormData): Promise<ActionResult<{ destinat
       : `${z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$/).parse(identifier).toLowerCase()}@students.bookforest.invalid`;
     const supabase = await createClient();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error?.name === "AuthRetryableFetchError" || error?.status === 0 || (error?.status ?? 0) >= 500)
+      return { ok: false, message: "로그인 서버 응답을 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요." };
     if (error || !data.user) return { ok: false, message: "아이디 또는 비밀번호를 확인해 주세요." };
     const { data: profile, error: profileError } = await supabase.from("profiles")
       .select("id,role,account_active,must_change_password").eq("id", data.user.id).maybeSingle();

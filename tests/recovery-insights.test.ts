@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { readRecovery, notifyDraftLogout } from "@/lib/draft-recovery";
 import { openArchive, sealArchive, parseArchive } from "@/lib/learning-archive";
-import { searchSchema, searchHref } from "@/lib/classroom-insights";
+import { parseSearchForm, searchSchema, searchHref } from "@/lib/classroom-insights";
 const id = "10000000-0000-4000-8000-000000000001",
   other = "20000000-0000-4000-8000-000000000002";
 const draft = {
@@ -132,5 +132,19 @@ describe("Draft recovery boundaries and encrypted archive restore checks", () =>
     expect(url.searchParams.get("q")).toBe("100%_글");
     expect(url.searchParams.get("student")).toBe(other);
     expect(url.searchParams.get("page")).toBe("2");
+  });
+  it("keeps valid search choices and reports the affected field without allowing a query", () => {
+    const input = {
+      kind: "reading", q: "숲", classroom: id, student: other,
+      from: "2026-11-30", to: "2026-11-29", status: "completed",
+    };
+    const reversed = parseSearchForm(input);
+    expect(reversed.valid).toBe(false);
+    expect(reversed.filters).toMatchObject(input);
+    expect(reversed.errors).toEqual({ to: expect.stringContaining("시작 날짜") });
+    const invalidDate = parseSearchForm({ ...input, from: "2026-11-31" });
+    expect(invalidDate.valid).toBe(false);
+    expect(invalidDate.filters).toMatchObject({ ...input, from: "" });
+    expect(invalidDate.errors).toEqual({ from: expect.any(String) });
   });
 });

@@ -5,6 +5,7 @@ import {
   recordLabels,
   recordStatus,
   searchHref,
+  type SearchFieldErrors,
   type SearchFilters,
   type SearchResult,
 } from "@/lib/classroom-insights";
@@ -15,15 +16,24 @@ export function RecordSearch({
   classes,
   teacher,
   error,
+  fieldErrors = {},
 }: {
   data: SearchResult | null;
   filters: SearchFilters;
   classes: Classroom[];
   teacher: boolean;
   error?: string;
+  fieldErrors?: SearchFieldErrors;
 }) {
   const [message, setMessage] = useState(""),
     [busy, setBusy] = useState("");
+  const invalid = (field: keyof SearchFieldErrors) => ({
+    "aria-labelledby": `search-${field}-label`,
+    "aria-invalid": fieldErrors[field] ? true as const : undefined,
+    "aria-describedby": fieldErrors[field] ? `search-${field}-error` : undefined,
+  });
+  const showError = (field: keyof SearchFieldErrors) => fieldErrors[field] &&
+    <span className="form-help" id={`search-${field}-error`}>{fieldErrors[field]}</span>;
   async function download(kind: string, id: string) {
     setBusy(id);
     setMessage("");
@@ -72,34 +82,39 @@ export function RecordSearch({
         <input type="hidden" name="tab" value="search" />
         <input type="hidden" name="classroom" value={filters.classroom} />
         <label className="field">
-          기록 종류
-          <select name="kind" defaultValue={filters.kind}>
+          <span id="search-kind-label">기록 종류</span>
+          <select name="kind" defaultValue={filters.kind} {...invalid("kind")}>
             <option value="">모두</option>
             <option value="reading">독서 기록</option>
             <option value="writing">제출한 글 · 모든 버전</option>
             {!teacher && <option value="draft">작성 중인 초안</option>}
           </select>
+          {showError("kind")}
         </label>
         <label className="field">
-          검색어
+          <span id="search-q-label">검색어</span>
           <input
             name="q"
             defaultValue={filters.q}
             maxLength={100}
             placeholder="책·글 제목, 문장, 학생 이름"
+            {...invalid("q")}
           />
+          {showError("q")}
         </label>
         <label className="field">
-          시작 날짜
-          <input name="from" type="date" defaultValue={filters.from} />
+          <span id="search-from-label">시작 날짜</span>
+          <input name="from" type="date" defaultValue={filters.from} {...invalid("from")} />
+          {showError("from")}
         </label>
         <label className="field">
-          끝 날짜
-          <input name="to" type="date" defaultValue={filters.to} />
+          <span id="search-to-label">끝 날짜</span>
+          <input name="to" type="date" defaultValue={filters.to} {...invalid("to")} />
+          {showError("to")}
         </label>
         <label className="field">
-          상태
-          <select name="status" defaultValue={filters.status}>
+          <span id="search-status-label">상태</span>
+          <select name="status" defaultValue={filters.status} {...invalid("status")}>
             <option value="">모든 상태</option>
             {Object.entries(recordStatus).map(([v, l]) => (
               <option key={v} value={v}>
@@ -107,6 +122,7 @@ export function RecordSearch({
               </option>
             ))}
           </select>
+          {showError("status")}
         </label>
         {filters.student && (
           <label className="field">

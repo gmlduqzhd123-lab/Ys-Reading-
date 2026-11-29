@@ -29,16 +29,36 @@ test("class context, 28-record split export, resume and learning notification", 
   await expect(page).toHaveURL(
     new RegExp("tab=exports.*classroom=" + f.classroom),
   );
+  const readClient = createClient(f.url, f.key, { auth: { persistSession: false } });
+  const access = await readClient.auth.signInWithPassword({
+    email: f.accounts[1].email, password: f.accounts[1].password,
+  });
+  expect(access.error?.name ?? null).toBeNull();
+  const exportRead = (columns: string) => readClient.from("reading_logs").select(columns)
+    .eq("classroom_id", f.classroom).order("created_at", { ascending: false }).order("id").range(0, 100);
+  const [{ data: full, error: fullError }, { data: summaries, error: summaryError }] = await Promise.all([
+    exportRead("*"), exportRead("id,student_id,title:book->>title,read_on"),
+  ]);
+  expect(fullError?.code ?? null).toBeNull();
+  expect(summaryError?.code ?? null).toBeNull();
+  expect(full).toHaveLength(101);
+  expect(summaries).toHaveLength(101);
+  const fullBytes = Buffer.byteLength(JSON.stringify(full));
+  const summaryBytes = Buffer.byteLength(JSON.stringify(summaries));
+  expect(summaryBytes).toBeLessThan(fullBytes / 2);
+  expect((await page.content()).includes("CI 목록에서 제외하는 긴 본문")).toBe(false);
   // Preserve the real connection response and its state cookie. Redirect
   // straight back with the consent denial Google would send.
+  let expireDuringGoogle = false;
   await page.route(url => url.pathname === "/api/google/connect", async route => {
     const start = await route.fetch({ maxRedirects: 0 });
     expect(start.status()).toBe(307);
     const oauth = new URL(start.headers().location);
     expect(oauth.origin).toBe("https://accounts.google.com");
     const callback = new URL(oauth.searchParams.get("redirect_uri")!);
-    callback.searchParams.set("state", oauth.searchParams.get("state")!);
+    callback.searchParams.set("state", expireDuringGoogle ? "ci-invalid-state" : oauth.searchParams.get("state")!);
     callback.searchParams.set("error", "access_denied");
+    if (expireDuringGoogle) await page.context().clearCookies({ name: /^sb-.+-auth-token(?:\.\d+)?$/ });
     await route.fulfill({ response: start, headers: { ...start.headers(), location: callback.href } });
   });
   const choice = page.locator("#file-export-choice");
@@ -46,10 +66,17 @@ test("class context, 28-record split export, resume and learning notification", 
   await oneRecord.check();
   await choice.getByLabel("기록장·작품집 제목").fill("CI 연결 후 기록장");
   await choice.getByLabel("파일에 작성자 표시 이름 포함").check();
+  const startPaging = performance.now();
   await choice.getByRole("link", { name: "다음 기록", exact: true }).click();
   await expect(page).toHaveURL(/page=2/);
   const olderRecord = choice.getByRole("checkbox", { name: /CI 다음 페이지 기록/ });
+  await expect(olderRecord).toBeVisible();
+  console.log(`Export listing isolated fixture: ${fullBytes} B full rows, ${summaryBytes} B summaries, ${Math.round(performance.now() - startPaging)} ms to page 2`);
   await olderRecord.check();
+  await expect(choice.getByText("선택한 기록 2건")).toBeVisible();
+  await expect(choice.getByLabel("기록장·작품집 제목")).toHaveValue("CI 연결 후 기록장");
+  await page.reload();
+  await expect(olderRecord).toBeChecked();
   await expect(choice.getByText("선택한 기록 2건")).toBeVisible();
   await expect(choice.getByLabel("기록장·작품집 제목")).toHaveValue("CI 연결 후 기록장");
   await choice.getByRole("link", { name: "이전 기록", exact: true }).click();
@@ -65,6 +92,19 @@ test("class context, 28-record split export, resume and learning notification", 
   await expect(page.getByRole("radio", { name: "파일 저장", exact: true })).toBeChecked();
   await expect(choice.getByLabel("기록장·작품집 제목")).toHaveValue("CI 연결 후 기록장");
   await expect(choice.getByLabel("파일에 작성자 표시 이름 포함")).not.toBeChecked();
+  expireDuringGoogle = true;
+  await page.getByRole("radio", { name: "Google Drive", exact: true }).check();
+  await page.getByRole("link", { name: "교사 Google 계정 연결" }).click();
+  await expect(page.getByText(/기록을 내보내던 교사 계정으로 다시 로그인/)).toBeVisible();
+  const password = page.locator(".login-password-option");
+  await password.locator("summary").click();
+  await password.getByLabel("선생님 이메일", { exact: true }).fill(f.accounts[1].email);
+  await password.getByLabel("비밀번호", { exact: true }).fill(f.accounts[1].password);
+  await password.getByRole("button", { name: "비밀번호로 로그인", exact: true }).click();
+  await expect(page).toHaveURL(/google=expired.*page=2/);
+  await expect(olderRecord).toBeChecked();
+  await expect(choice.getByText("선택한 기록 2건")).toBeVisible();
+  await expect(choice.getByLabel("기록장·작품집 제목")).toHaveValue("CI 연결 후 기록장");
   const csvDownload = page.waitForEvent("download");
   await choice.getByRole("button", { name: "표로 저장 · CSV" }).click();
   const csvFile = await csvDownload;
@@ -72,6 +112,7 @@ test("class context, 28-record split export, resume and learning notification", 
   const csv = fs.readFileSync((await csvFile.path())!, "utf8").split("\r\n");
   expect(csv[1]).toContain("CI 묶음 기록 28");
   expect(csv[2]).toContain("CI 다음 페이지 기록");
+  expect(csv[2]).toContain("내보내기 마지막 페이지 확인");
   const crossClass = await page.request.post("/api/export", {
     headers: { origin: "http://127.0.0.1:3096", "x-bookforest-actor": f.accounts[1].id },
     data: {

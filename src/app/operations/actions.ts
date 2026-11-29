@@ -40,6 +40,7 @@ export async function operationsCommand(
   }
 }
 export async function accountOperation(value: unknown, resume = false) {
+  let passwordRequestStarted = false;
   try {
     const input = parseAccountInput(value);
     const client = await createClient();
@@ -52,6 +53,7 @@ export async function accountOperation(value: unknown, resume = false) {
     } = await client.auth.getSession();
     if (!session) throw new Error("BF_UNAUTHENTICATED");
     const config = getSupabaseConfig()!;
+    passwordRequestStarted = input.kind === "change_password";
     const response = await fetch(
       `${config.url}/functions/v1/account-operations`,
       {
@@ -68,13 +70,17 @@ export async function accountOperation(value: unknown, resume = false) {
         signal: AbortSignal.timeout(55000),
       },
     );
+    if (passwordRequestStarted && response.status >= 500) throw Error("BF_PASSWORD_RESPONSE_UNCERTAIN");
     const result = await response.json();
     if (input.kind !== "change_password") {
       revalidatePath("/operations");
       revalidatePath("/account");
     }
     if (result.ok) {
-      if (input.kind === "change_password") await client.auth.signOut();
+      if (input.kind === "change_password") {
+        const { error } = await client.auth.signOut();
+        if (error) throw error;
+      }
       return {
         ok: true,
         message:
@@ -92,7 +98,19 @@ export async function accountOperation(value: unknown, resume = false) {
       completed: Number(result.completed ?? 0),
     };
   } catch (error) {
+    if (passwordRequestStarted)
+      return { ok: false, message: "비밀번호 변경 결과를 확인하지 못했어요. 연결이 돌아오면 새 비밀번호로 로그인해 변경 여부를 확인해 주세요.", completed: 0, recheckPassword: true };
     return { ok: false, message: operationsError(error), completed: 0 };
+  }
+}
+
+export async function closeSessionForPasswordCheck() {
+  try {
+    const client = await createClient();
+    const { error } = await client.auth.signOut({ scope: "local" });
+    return { ok: !error };
+  } catch {
+    return { ok: false };
   }
 }
 export async function deletionPreview(id: string) {

@@ -57,6 +57,7 @@ export function LearningHub({
   search,
   filters,
   searchError,
+  searchFieldErrors,
   growth,
   terms,
 }: {
@@ -76,6 +77,7 @@ export function LearningHub({
   search?: SearchResult | null;
   filters: SearchFilters;
   searchError?: string;
+  searchFieldErrors?: import("@/lib/classroom-insights").SearchFieldErrors;
   growth?: GrowthState | null;
   terms?: TermState | null;
 }) {
@@ -321,6 +323,7 @@ export function LearningHub({
                   data={search ?? null}
                   filters={filters}
                   error={searchError}
+                  fieldErrors={searchFieldErrors}
                   classes={data.classes}
                   teacher={teacher}
                 />
@@ -352,10 +355,11 @@ export function LearningHub({
                   <PaperGrowth data={data} growth={growth} />
                 </div>
               )}
-              {tab === "exports" && (
+              {tab === "exports" && data.exportList && (
                 <Exports
                   key={`${data.profile.id}:${data.selectedClassroom ?? ""}`}
                   data={data}
+                  list={data.exportList}
                   google={google}
                   googleNotice={googleNotice}
                 />

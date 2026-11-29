@@ -28,9 +28,39 @@ export const searchSchema = z
     page: z.coerce.number().int().min(1).max(100000).default(1),
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, {
+    path: ["to"],
     message: "시작 날짜는 끝 날짜보다 늦을 수 없어요.",
   });
 export type SearchFilters = z.infer<typeof searchSchema>;
+const searchFieldMessages = {
+  kind: "목록에서 기록 종류를 선택해 주세요.",
+  q: "검색어는 100자까지 입력할 수 있어요.",
+  from: "유효한 시작 날짜를 입력해 주세요.",
+  to: "유효한 끝 날짜를 입력해 주세요.",
+  status: "목록에서 상태를 선택해 주세요.",
+};
+export type SearchFieldErrors = Partial<Record<keyof typeof searchFieldMessages, string>>;
+
+export function parseSearchForm(params: Record<string, unknown>) {
+  const parsed = searchSchema.safeParse(params);
+  const errors: SearchFieldErrors = {};
+  if (parsed.success) return { valid: true, filters: parsed.data, errors };
+
+  const shape = searchSchema.shape;
+  const filters = searchSchema.parse({});
+  for (const key of Object.keys(shape) as (keyof SearchFilters)[]) {
+    const field = shape[key].safeParse(params[key]);
+    if (field.success) Object.assign(filters, { [key]: field.data });
+    else if (Object.hasOwn(searchFieldMessages, key)) {
+      const visibleKey = key as keyof SearchFieldErrors;
+      errors[visibleKey] = searchFieldMessages[visibleKey];
+    }
+  }
+  if (filters.from && filters.to && filters.from > filters.to)
+    errors.to = "끝 날짜를 시작 날짜와 같거나 더 늦게 입력해 주세요.";
+  return { valid: false, filters, errors };
+}
+
 export type LearningRecord = {
   kind: "reading" | "writing" | "draft";
   id: string;

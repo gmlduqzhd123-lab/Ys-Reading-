@@ -20,7 +20,7 @@ import { pageDestination } from "@/lib/login-entry";
 import { hubTabPermission } from "@/lib/hub-navigation";
 import { z } from "zod";
 import type { ClassroomToolState } from "@/lib/classroom-tools";
-import { searchSchema } from "@/lib/classroom-insights";
+import { parseSearchForm } from "@/lib/classroom-insights";
 import { loadOverview, loadRecordSearch } from "@/lib/insights-server";
 import {
   loadGrowth,
@@ -50,8 +50,7 @@ export default async function HubPage({
     ...(profile.role === "teacher" ? ["review", "packs", "overview"] : []),
   ];
   const tab = params.tab && allowed.includes(params.tab) ? params.tab : "today";
-  const parsed = searchSchema.safeParse(params);
-  const filters = parsed.success ? parsed.data : searchSchema.parse({ classroom: params.classroom });
+  const { valid: validFilters, filters, errors: searchFieldErrors } = parseSearchForm(params);
   const linkedRecord = tab === "reading" && profile.role === "student"
     ? z.uuid().safeParse(params.record).data
     : undefined;
@@ -73,6 +72,7 @@ export default async function HubPage({
     tab,
     filters.classroom,
     linkedRecord,
+    params.exportKind,
   );
   if (profile.role === "teacher") {
     const permission = hubTabPermission(tab);
@@ -101,7 +101,7 @@ export default async function HubPage({
       ? loadOverview(filters.classroom, filters.page)
       : Promise.resolve(null),
     tab === "search" &&
-    parsed.success &&
+    validFilters &&
     (profile.consent_status === "verified" || profile.role === "teacher")
       ? loadRecordSearch(filters)
       : Promise.resolve(null),
@@ -174,9 +174,10 @@ export default async function HubPage({
         filters={filters}
         growth={growth}
         terms={terms}
+        searchFieldErrors={searchFieldErrors}
         searchError={
-          !parsed.success
-            ? "검색 조건을 확인해 주세요. 검색어는 100자까지, 시작 날짜는 끝 날짜 이전으로 입력해 주세요."
+          !validFilters
+            ? "검색 조건을 확인해 주세요. 입력 내용을 확인한 뒤 다시 검색할 수 있어요."
             : undefined
         }
       />

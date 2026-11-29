@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { Profile } from "@/lib/auth";
-import { accountOperation, operationsCommand } from "@/app/operations/actions";
+import { accountOperation, closeSessionForPasswordCheck, operationsCommand } from "@/app/operations/actions";
 import { logout } from "@/app/actions";
 import { notifyDraftLogout } from "@/lib/draft-recovery";
 import { statusLabels, type OperationsState } from "@/lib/operations";
@@ -27,6 +27,7 @@ export function AccountPanel({
 }) {
   const [busy, start] = useTransition();
   const [message, setMessage] = useState("");
+  const [recheckPassword, setRecheckPassword] = useState(false);
   const router = useRouter();
   const fresh =
     profile.account_active !== false && profile.session_fresh !== false;
@@ -97,21 +98,29 @@ export function AccountPanel({
           <form
             className="ops-form"
             action={(fd) => {
+              setRecheckPassword(false);
               const currentPassword = String(fd.get("currentPassword") ?? "");
               const password = String(fd.get("password") ?? "");
               if (password !== fd.get("repeat")) {
                 setMessage("새 비밀번호를 똑같이 두 번 입력해 주세요.");
                 return;
               }
+              setMessage("");
               start(async () => {
-                const r = await accountOperation({
-                  kind: "change_password",
-                  requestId: crypto.randomUUID(),
-                  currentPassword,
-                  password,
-                });
-                setMessage(r.message);
-                if (r.ok) window.location.replace(passwordRelogin);
+                try {
+                  const r = await accountOperation({
+                    kind: "change_password",
+                    requestId: crypto.randomUUID(),
+                    currentPassword,
+                    password,
+                  });
+                  setMessage(r.message);
+                  setRecheckPassword(r.recheckPassword === true);
+                  if (r.ok) window.location.replace(passwordRelogin);
+                } catch {
+                  setMessage("비밀번호 변경 결과를 확인하지 못했어요. 연결이 돌아오면 새 비밀번호로 로그인해 변경 여부를 확인해 주세요.");
+                  setRecheckPassword(true);
+                }
               });
             }}
           >
@@ -154,6 +163,20 @@ export function AccountPanel({
               비밀번호 변경
             </button>
           </form>
+          {recheckPassword && <div className="button-row">
+            <button type="button" className="button button-outline" disabled={busy} onClick={() => start(async () => {
+              try {
+                const result = await closeSessionForPasswordCheck();
+                if (result.ok) {
+                  const login = new URL(passwordRelogin, window.location.origin);
+                  login.searchParams.set("notice", "password-check");
+                  window.location.replace(login.pathname + login.search);
+                  return;
+                }
+              } catch {}
+              setMessage("다시 로그인할 화면을 열지 못했어요. 연결을 확인하고 다시 눌러 주세요.");
+            })}>새 비밀번호로 로그인해 확인</button>
+          </div>}
         </section>
       )}
       {ready && profile.role === "student" && (

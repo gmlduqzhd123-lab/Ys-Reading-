@@ -11,14 +11,19 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
 }) {
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState("");
+  const [identifier, setIdentifier] = useState("");
   return (
     <form
       action={(formData) => {
         setMessage("");
         startTransition(async () => {
-          const result = await login(formData);
-          if (result.ok && result.data) window.location.replace(result.data.destination);
-          else setMessage(result.message);
+          try {
+            const result = await login(formData);
+            if (result.ok && result.data) window.location.replace(result.data.destination);
+            else setMessage(result.message);
+          } catch {
+            setMessage("로그인 응답을 확인하지 못했어요. 연결을 확인하고 이 화면에서 다시 시도해 주세요.");
+          }
         });
       }}
     >
@@ -30,6 +35,8 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
           id="identifier"
           name="identifier"
           required
+          value={identifier}
+          onChange={event => setIdentifier(event.target.value)}
           type={teacher ? "email" : "text"}
           autoComplete="username"
           placeholder={teacher ? "학교에서 사용하는 이메일" : "선생님에게 받은 아이디"}

@@ -10,23 +10,36 @@ const labels: Record<string, string> = {
   DELIVERY_SETUP_PENDING: "운영자 PC의 독립 알림 감시를 준비하고 있어요.",
   DELIVERY_MONITOR_STALE: "독립 알림 감시 신호가 45분 이상 지났어요. 운영자 PC와 감시 작업을 확인해 주세요.",
 };
+const pollable = new Set([
+  "GITHUB_CHECK_RUNNING", "GITHUB_CHECK_DELAYED", "GITHUB_NOTIFY_FAILED",
+  "GITHUB_STATUS_UNAVAILABLE", "GITHUB_RATE_LIMITED", "DELIVERY_MONITOR_STALE",
+]);
+
+function intervalLabel(minutes: number) {
+  if (minutes < 60) return `${minutes}분`;
+  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+}
 
 export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null }) {
   const [state, setState] = useState(initial);
   const running = state?.code === "GITHUB_CHECK_RUNNING";
+  const code = state?.code;
   const runId = state?.runId;
   const [refreshError, setRefreshError] = useState(false);
-  const [pausedRun, setPausedRun] = useState<number>();
+  const [pausedCheck, setPausedCheck] = useState<string>();
+  const checkKey = `${code ?? ""}:${runId ?? ""}`;
   useEffect(() => {
-    if (!running || !runId) return;
+    if (!code || !pollable.has(code)) return;
     const controller = new AbortController();
+    const delay = running ? 20000 : 60000;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
     async function check() {
       if (document.visibilityState === "visible") {
         attempts++;
         try {
-          const response = await fetch("/api/delivery-health?pending=" + runId, {
+          const url = running && runId ? "/api/delivery-health?pending=" + runId : "/api/delivery-health";
+          const response = await fetch(url, {
             cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
           });
           if (!response.ok) throw Error();
@@ -39,32 +52,39 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
             return {
               ...result,
               lastSuccessAt: known && (!latest || Date.parse(known) > Date.parse(latest)) ? known : latest,
+              schedule: result.schedule ?? previous?.schedule,
             };
           });
         } catch {
           if (!controller.signal.aborted) setRefreshError(true);
         }
       }
-      if (attempts >= 15 && !controller.signal.aborted) {
-        setPausedRun(runId ?? undefined);
+      if (attempts >= (running ? 15 : 5) && !controller.signal.aborted) {
+        setPausedCheck(checkKey);
         return;
       }
-      if (!controller.signal.aborted) timer = setTimeout(check, 20000);
+      if (!controller.signal.aborted) timer = setTimeout(check, delay);
     }
-    timer = setTimeout(check, 20000);
+    timer = setTimeout(check, delay);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [running, runId]);
+  }, [checkKey, code, running, runId]);
   const lastSuccess = state?.lastSuccessAt ?? state?.notifiedAt;
   return <>
     <p role="status">
       {refreshError ? "이번 조회가 지연됐어요. 마지막 성공을 유지하고 다시 확인합니다."
         : state ? (labels[state.code] ?? "알림 점검을 다시 확인해 주세요.") : "알림 전달 상태를 확인하지 못했어요."}
-      {running && state?.refreshCode && !refreshError && " " + (labels[state.refreshCode] ?? "GitHub 상태를 다시 확인하고 있어요.")}
-      {running && (pausedRun === runId ? " 새로고침하면 상태를 다시 확인할 수 있어요." : " 진행 중인 동안 약 20초 간격으로 다시 확인합니다.")}
+      {state?.refreshCode && !refreshError && " " + (labels[state.refreshCode] ?? "GitHub 상태를 다시 확인하고 있어요.")}
+      {code && pollable.has(code) && (pausedCheck === checkKey
+        ? " 새로고침하면 다시 확인할 수 있어요."
+        : running ? " 약 20초 간격으로 다시 확인합니다." : " 약 1분 간격으로 다시 확인합니다.")}
     </p>
     {state?.observedAt && (
       <p>{state.source === "operator-pc" ? "PC 독립 감시" : "서버의 GitHub 실행 확인"} · {formatOperationsDate(state.observedAt)}</p>
     )}
     <p>마지막으로 확인한 알림 완료 · {lastSuccess ? formatOperationsDate(lastSuccess) : "아직 확인하지 못했어요"}</p>
+    <p>마지막 예약 실행 시작 · {state?.schedule ? formatOperationsDate(state.schedule.startedAt) + " · " + intervalLabel(state.schedule.elapsedMinutes) + " 경과" : "확인되지 않았어요"}</p>
+    {typeof state?.schedule?.gapMinutes === "number" && (
+      <p>최근 두 예약 실행의 간격 · {intervalLabel(state.schedule.gapMinutes)} · 설정 20분</p>
+    )}
   </>;
 }

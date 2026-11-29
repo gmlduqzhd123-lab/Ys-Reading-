@@ -36,26 +36,52 @@ function githubResponse(url: string) {
     ],
   });
 }
-it("uses fresh signed PC observations including real notification failures", async () => {
-  const fetcher = vi
-    .fn()
-    .mockResolvedValue(
-      Response.json({
+it("keeps the PC notification failure when GitHub cannot verify a replacement", async () => {
+  const fetcher = vi.fn(async (url: string) => url.includes("/rpc/")
+    ? Response.json({
         configured: true,
         healthy: false,
         code: "GITHUB_NOTIFY_FAILED",
         observedAt: new Date().toISOString(),
         notifiedAt: null,
         runId: 4,
-      }),
-    );
+      })
+    : new Response(null, { status: 429 }));
   vi.stubGlobal("fetch", fetcher);
   expect(await deliveryHealth()).toMatchObject({
     source: "operator-pc",
     healthy: false,
     code: "GITHUB_NOTIFY_FAILED",
+    refreshCode: "GITHUB_RATE_LIMITED",
   });
-  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.some(([url]) => url.includes("event=schedule"))).toBe(true);
+});
+
+it("replaces a recent but delayed PC report with the new verified GitHub success", async () => {
+  const before = Date.now();
+  const newest = new Date(before - 2 * 60000).toISOString();
+  const older = new Date(before - 301 * 60000).toISOString();
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.includes("/rpc/")) return Response.json({
+      configured: true, healthy: false, code: "GITHUB_CHECK_DELAYED",
+      runId: 7, observedAt: new Date(before - 6 * 60000).toISOString(), notifiedAt: older,
+    });
+    if (url.includes("event=schedule")) return Response.json({
+      workflow_runs: [
+        { head_branch: "main", event: "schedule", status: "completed", run_started_at: newest },
+        { head_branch: "main", event: "schedule", status: "completed", run_started_at: older },
+        { head_branch: "main", event: "push", status: "completed", run_started_at: new Date(before).toISOString() },
+      ],
+    });
+    return githubResponse(url);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const result = await deliveryHealth();
+  expect(result).toMatchObject({
+    healthy: true, code: "OK", source: "server-github", runId: 8,
+    schedule: { startedAt: newest, gapMinutes: 299, elapsedMinutes: 2 },
+  });
+  expect(Date.parse(result.lastSuccessAt!)).toBeGreaterThan(Date.parse(older));
 });
 it("independently reads fixed public GitHub metadata when the PC is off", async () => {
   const fetcher = vi.fn(async (url: string) =>

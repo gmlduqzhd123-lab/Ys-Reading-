@@ -149,6 +149,16 @@ describe("server action boundaries", () => {
     expect(state.redirect).not.toHaveBeenCalled();
   });
 
+  it("shows a retry message when the authentication service loses its response", async () => {
+    const form = new FormData();
+    form.set("identifier", "student-01");
+    form.set("password", "test-password-only");
+    state.signIn.mockResolvedValueOnce({ data: { user: null }, error: { name: "AuthRetryableFetchError", status: 503 } });
+    expect(await login(form)).toMatchObject({ ok: false, message: expect.stringContaining("로그인 서버 응답") });
+    state.signIn.mockResolvedValueOnce({ data: { user: null }, error: { name: "AuthApiError", status: 400 } });
+    expect(await login(form)).toMatchObject({ ok: false, message: expect.stringContaining("아이디 또는 비밀번호") });
+  });
+
   it("sends initial passwords to account setup before opening the allowed classroom page", async () => {
     state.profile = { ...state.profile, must_change_password: true };
     const form = new FormData();

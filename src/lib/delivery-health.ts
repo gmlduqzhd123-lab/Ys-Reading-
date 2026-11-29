@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseConfig } from "./supabase/config";
-import { probeGithubDelivery } from "../../scripts/lib/delivery-monitor.mjs";
+import { probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
 export interface DeliveryHealth {
   configured: boolean;
   healthy: boolean;
@@ -11,6 +11,7 @@ export interface DeliveryHealth {
   runId: number | null;
   lastSuccessAt?: string | null;
   refreshCode?: string;
+  schedule?: Awaited<ReturnType<typeof probeGithubSchedule>>;
   source: "operator-pc" | "server-github";
 }
 export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealth> {
@@ -35,27 +36,37 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     Number.isFinite(observed) &&
     observed <= now + 60000 &&
     now - observed < 45 * 60000;
-  if (
-    local && freshLocal &&
-    (!pendingRun || (local.runId ?? 0) >= pendingRun) &&
-    local.code !== "GITHUB_CHECK_RUNNING" &&
-    !["DELIVERY_MONITOR_STALE", "GITHUB_STATUS_UNAVAILABLE", "GITHUB_RATE_LIMITED"].includes(local.code)
-  )
-    return { ...local, source: "operator-pc" };
   // The PC may intentionally be off. Public GitHub metadata supplies a second
   // observer; a missing PC heartbeat alone must not invent a delivery failure.
   // Cache only fixed-repository public metadata, never authenticated user data.
   const readToken = process.env.BOOKFOREST_GITHUB_ACTIONS_READ_TOKEN;
-  const result = await probeGithubDelivery({
-    now,
-    fetcher: (url, options) =>
+  const githubFetcher = (revalidate: number): typeof fetch =>
+    (url, options) =>
       fetch(url, {
         ...options,
         headers: { ...options?.headers, ...(readToken ? { Authorization: `Bearer ${readToken}` } : {}) },
         cache: "force-cache",
-        next: { revalidate: pendingRun || local?.code === "GITHUB_CHECK_RUNNING" ? 20 : 300 },
-      }),
-  });
+        next: { revalidate },
+      });
+  const scheduleProbe = probeGithubSchedule({ now, fetcher: githubFetcher(300) });
+  if (local && freshLocal && local.code === "OK" && (!pendingRun || (local.runId ?? 0) >= pendingRun))
+    return { ...local, source: "operator-pc", schedule: await scheduleProbe };
+
+  const revalidate = pendingRun || local?.code === "GITHUB_CHECK_RUNNING" ? 20 : freshLocal ? 60 : 300;
+  const [result, schedule] = await Promise.all([
+    probeGithubDelivery({ now, fetcher: githubFetcher(revalidate) }), scheduleProbe,
+  ]);
+  if (
+    local && freshLocal && !pendingRun &&
+    ["GITHUB_CHECK_DELAYED", "GITHUB_NOTIFY_FAILED"].includes(local.code) &&
+    (result.runId === null || result.runId < (local.runId ?? 0))
+  )
+    return {
+      ...local,
+      source: "operator-pc",
+      schedule,
+      ...(result.runId === null ? { refreshCode: result.code } : {}),
+    };
   const knownRun = Math.max(pendingRun ?? 0, freshLocal && local?.code === "GITHUB_CHECK_RUNNING" ? local.runId ?? 0 : 0);
   const previousRun = result.runId !== null && result.runId < knownRun;
   const refreshCode = knownRun && result.runId === null ? result.code : undefined;
@@ -71,6 +82,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     observedAt: new Date(now).toISOString(),
     notifiedAt: previousRun ? null : result.notifiedAt,
     lastSuccessAt,
+    schedule,
     ...(refreshCode ? { refreshCode } : {}),
     runId: knownRun ? Math.max(knownRun, result.runId ?? 0) : result.runId,
     source: "server-github",

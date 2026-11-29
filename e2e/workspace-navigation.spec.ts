@@ -18,6 +18,17 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.goto(mission);
   await expect(page).toHaveURL(/\/login\?/);
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
+  runtimeCheck.phase("recover-failed-login-request");
+  let failLogin = true;
+  await page.route(url => url.pathname === "/login", async route => {
+    if (!failLogin || route.request().method() !== "POST") return route.continue();
+    failLogin = false;
+    await route.fulfill({ status: 503, contentType: "text/plain", body: "CI connection interrupted" });
+  });
+  await enter(page, student.loginId, student.password);
+  await expect(page.getByRole("alert")).toContainText("로그인 응답을 확인하지 못했어요.");
+  await expect(page.getByLabel("학생 아이디 또는 선생님 이메일", { exact: true })).toHaveValue(student.loginId);
+  expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
   runtimeCheck.phase("initial-login");
   await enter(page, student.loginId, student.password);
   await expect(page.getByRole("heading", { name: "비밀번호 바꾸기" })).toBeVisible();
@@ -26,8 +37,24 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.getByLabel("새 비밀번호", { exact: true }).fill(student.nextPassword);
   await page.getByLabel("새 비밀번호 확인", { exact: true }).fill(student.nextPassword);
   runtimeCheck.phase("change-password");
+  const losePasswordResponse = info.project.name === "chromium";
+  if (losePasswordResponse) {
+    let loseResponse = true;
+    await page.route(url => url.pathname === "/account", async route => {
+      if (!loseResponse || route.request().method() !== "POST") return route.continue();
+      loseResponse = false;
+      const saved = await route.fetch({ maxRedirects: 0 });
+      expect(saved.status()).toBe(200);
+      await route.fulfill({ status: 502, contentType: "text/plain", body: "CI response lost after update" });
+    });
+  }
   await page.getByRole("button", { name: "비밀번호 변경", exact: true }).click();
-  await expect(page.getByText("새 비밀번호로 다시 로그인해 주세요.", { exact: true })).toBeVisible();
+  if (losePasswordResponse) {
+    await page.getByRole("button", { name: "새 비밀번호로 로그인해 확인", exact: true }).click();
+    await expect(page.getByText(/새 비밀번호로 먼저 로그인해 보세요/)).toBeVisible();
+  } else {
+    await expect(page.getByText("새 비밀번호로 다시 로그인해 주세요.", { exact: true })).toBeVisible();
+  }
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
   runtimeCheck.phase("login-and-open-mission");
   await enter(page, student.loginId, student.nextPassword);
@@ -64,7 +91,23 @@ test("quick reading needs an explicit classroom and invalid search keeps it", as
   await bookClass.selectOption(classroom);
   await expect(title).toBeEnabled();
   runtimeCheck.phase("open-invalid-search");
-  await page.goto("/hub?tab=search&classroom=" + classroom + "&from=2026-11-30&to=2026-11-29");
+  const filters = new URLSearchParams({
+    tab: "search", classroom, kind: "reading", q: "숲속",
+    from: "2026-11-30", to: "2026-11-29", status: "completed",
+  });
+  await page.goto("/hub?" + filters);
   await expect(page.getByText(/검색 조건을 확인해 주세요/)).toBeVisible();
   await expect(page.getByRole("combobox", { name: "지금 보고 있는 학급", exact: true })).toHaveValue(classroom);
+  const end = page.getByLabel("끝 날짜", { exact: true });
+  await expect(end).toHaveAttribute("aria-invalid", "true");
+  await expect(end).toHaveAccessibleDescription(/시작 날짜/);
+  await expect(page.getByLabel("시작 날짜", { exact: true })).toHaveValue("2026-11-30");
+  await expect(end).toHaveValue("2026-11-29");
+  await expect(page.getByLabel("검색어", { exact: true })).toHaveValue("숲속");
+  await expect(page.getByLabel("기록 종류", { exact: true })).toHaveValue("reading");
+  await expect(page.getByLabel("상태", { exact: true })).toHaveValue("completed");
+  await end.fill("2026-11-30");
+  await page.getByRole("button", { name: "기록 찾기", exact: true }).click();
+  await expect(page.getByText(/전체 \d+건 ·/)).toBeVisible();
+  await expect(end).not.toHaveAttribute("aria-invalid", "true");
 });

@@ -158,6 +158,29 @@ describe("Server-side classroom insights, notices and complete record search", (
     await db.exec("reset role");await db.query("update public.profiles set consent_status='pending' where id=$1",[s]);
     await actor(t);await reject("select public.teacher_work_draft('get','review',$1)",[ctx],"BF_FORBIDDEN");
   });
+  it("counts active teacher drafts and keeps discarded revisions for stale tabs", async () => {
+    const id = await reading();
+    const context = (page: number) => ({ classroom: c, kind: "reading", page });
+    const payload = { selected: [id], body: "격리 검사용 초안", decision: "completed" };
+    await db.query(
+      "insert into private.teacher_work_drafts(owner_id,scope,context,revision) select $1,'review',jsonb_build_object('classroom',$2::text,'kind','reading','page',n),2 from generate_series(1,100) n",
+      [t, c],
+    );
+    await actor(t);
+    await reject("select public.teacher_work_draft('save','review',$1,$2,1,$3)", [context(1), payload, randomUUID()], "BF_STALE_REVISION");
+    expect(await rpc("teacher_work_draft", ["save", "review", context(101), payload, 0, randomUUID()])).toMatchObject({ revision: 1 });
+
+    await db.exec("reset role");
+    await db.query(
+      "insert into private.teacher_work_drafts(owner_id,scope,context,payload,revision) select $1,'review',jsonb_build_object('classroom',$2::text,'kind','reading','page',n),$3,1 from generate_series(102,200) n",
+      [t, c, payload],
+    );
+    await actor(t);
+    await reject("select public.teacher_work_draft('save','review',$1,$2,2,$3)", [context(1), payload, randomUUID()], "BF_DRAFT_QUOTA");
+    expect(await rpc("teacher_work_draft", ["save", "review", context(101), payload, 1, randomUUID()])).toMatchObject({ revision: 2 });
+    expect(await rpc("teacher_work_draft", ["discard", "review", context(101), null, 2, randomUUID()])).toMatchObject({ revision: 3 });
+    expect(await rpc("teacher_work_draft", ["save", "review", context(1), payload, 2, randomUUID()])).toMatchObject({ revision: 3 });
+  });
   it("enforces batch capacity in legacy and new RPCs, safely replays creation and tombstones discarded batches",async()=>{
     await reading();await actor(t);const request=randomUUID(),args=["묶음","reading","docx",false,c,null,null,"all",request];
     const first=await rpc("create_export_batch",args);expect(await rpc("create_export_batch",args)).toBe(first);
