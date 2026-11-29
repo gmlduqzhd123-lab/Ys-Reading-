@@ -11,6 +11,28 @@ async function enter(page: Page, id: string, password: string) {
   await page.getByRole("button", { name: "내 교실로 들어가기", exact: true }).click();
 }
 
+// Wait for the real app response before simulating its loss in the browser.
+// This keeps the write/read boundary exercised in every browser engine.
+async function loseNextReply(page: Page, path: string, method: "GET" | "POST", status: number) {
+  await page.evaluate(({ path, method, status }) => {
+    const browserFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : undefined;
+      const url = new URL(request?.url ?? String(input), location.origin);
+      const verb = init?.method ?? request?.method ?? "GET";
+      if (url.origin !== location.origin || url.pathname !== path || verb !== method)
+        return browserFetch(input, init);
+      window.fetch = browserFetch;
+      const response = await browserFetch(input, init);
+      if (!response.ok || (method === "POST" && !(await response.clone().json()).ok)) return response;
+      performance.mark("fixture-lost-reply:" + path);
+      return new Response(JSON.stringify({ error: "CI response lost" }), {
+        status, headers: { "Content-Type": "application/json" },
+      });
+    };
+  }, { path, method, status });
+}
+
 test("initial password setup returns to the original mission", async ({ page, runtimeCheck }, info) => {
   const { classroom, assignment, firstLogins } = fixture.navigation;
   const student = firstLogins[info.project.name];
@@ -69,17 +91,10 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.getByLabel("글 제목", { exact: true }).fill(title);
   await page.getByLabel("생각을 펼쳐 보세요", { exact: true }).fill(text);
   await expect(page.getByText(/저장했어요/).first()).toBeVisible();
-  let missReceipt = true;
-  await page.route(url => url.pathname === "/api/submission-receipt", async route => {
-    if (!missReceipt || route.request().method() !== "POST")
-      return route.continue();
-    missReceipt = false;
-    const committed = await route.fetch({ maxRedirects: 0 });
-    expect(committed.status()).toBe(200);
-    await route.fulfill({ status: 502, contentType: "text/plain", body: "CI submission response lost" });
-  });
+  await loseNextReply(page, "/api/submission-receipt", "POST", 502);
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
   await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible({ timeout: 15000 });
+  expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-reply:/api/submission-receipt").length)).toBe(1);
   await page.reload();
   await expect(page.getByText(/1번째 글의 접수를 확인했어요. 제출 시각/)).toBeVisible({ timeout: 15000 });
   await expect(page.getByText("선생님께 제출됨", { exact: true })).toBeVisible();
@@ -118,16 +133,12 @@ test("filters the teacher queue and saves selected search records across pages",
   await expect(page.getByText("검토 목록 필터 · 1건", { exact: true })).toBeVisible();
   const hiddenBody = "검토 필터용 합성 글입니다.";
   expect(await page.content()).not.toContain(hiddenBody);
-  let disconnect = true;
-  await page.route(url => url.pathname === "/api/record-detail", async route => {
-    if (!disconnect) return route.continue();
-    disconnect = false;
-    await route.fulfill({ status: 503, json: { error: "CI connection interrupted" } });
-  });
+  await loseNextReply(page, "/api/record-detail", "GET", 503);
   await list.getByRole("button", { name: new RegExp(filterRecord.title) }).click();
   await expect(page.getByRole("heading", { name: new RegExp(filterRecord.title) })).toBeVisible();
   const checked = page.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true });
   await expect(page.getByRole("button", { name: "본문 다시 읽기", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-reply:/api/record-detail").length)).toBe(1);
   await expect(checked).toBeDisabled();
   await page.getByRole("button", { name: "본문 다시 읽기", exact: true }).click();
   await expect(page.getByText(hiddenBody, { exact: true })).toBeVisible();
