@@ -166,6 +166,6 @@ try {
   throw Error(code ?? "RECORD_SCALE_SQL_FAILED");
 }
 const [reading, writing] = output.trim().split("\n").map(line => JSON.parse(line));
+console.log(JSON.stringify({ ...reading, writing }));
 if ([...reading.metrics, ...writing.metrics].some((m: { ms: number }) => m.ms > 10000))
   throw Error("SCALE_LATENCY_BUDGET_EXCEEDED");
-console.log(JSON.stringify({ ...reading, writing }));

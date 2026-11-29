@@ -202,9 +202,12 @@ test("filters the teacher queue and saves selected search records across pages",
   const readingCard = page.getByRole("article", { name: secondTitle, exact: true });
   await expect(readingCard.getByText(/읽은 날 2023년 3월 1일.*기록한 날 2023년 3월 2일/)).toBeVisible();
   await readingCard.getByRole("link", { name: /이 기록 열기/ }).click();
-  await expect(page.getByRole("heading", { name: secondTitle, exact: true })).toBeVisible();
-  await expect(page.getByText(/읽은 날 2023년 3월 1일.*기록한 날 2023년 3월 2일/)).toBeVisible();
-  await expect(page.getByText("독서 기록 · 읽는 중", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/records\//);
+  const readingDetail = page.locator("article.search-record").filter({
+    has: page.getByRole("heading", { level: 1, name: secondTitle, exact: true }),
+  });
+  await expect(readingDetail.getByText(/읽은 날 2023년 3월 1일.*기록한 날 2023년 3월 2일/)).toBeVisible();
+  await expect(readingDetail.getByText("독서 기록 · 읽는 중", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "검색 결과로 돌아가기", exact: true }).click();
   await expect(page).toHaveURL(/page=2.*focusRecord=/);
   await expect(readingCard).toBeFocused();
