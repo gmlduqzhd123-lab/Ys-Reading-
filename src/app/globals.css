@@ -1764,6 +1764,10 @@ button {
   grid-template-columns: 1fr 1fr;
   gap: 22px;
 }
+/* Section shortcuts should settle immediately, including consecutive taps. */
+html:has(.guide-page) {
+  scroll-behavior: auto;
+}
 .guide-page [id] {
   scroll-margin-top: 6rem;
 }
