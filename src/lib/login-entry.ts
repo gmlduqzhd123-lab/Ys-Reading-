@@ -1,11 +1,12 @@
 const destinations = new Set([
   "/hub", "/app", "/classroom", "/start", "/reports", "/operations", "/collaboration",
 ]);
-const detailPage = /^\/(?:app\/work|classroom\/activity)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const detailPage = /^\/(?:app\/work|classroom\/activity|records)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function loginDestination(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 1024 || /[\\\s\u0000-\u001f\u007f]/u.test(value)) return;
+  if (typeof value !== "string" || value.length > 2048 || /[\\\s\u0000-\u001f\u007f]/u.test(value)) return;
   const [path] = value.split(/[?#]/, 1);
+  if (value.length > 1024 && !path.startsWith("/records/")) return;
   if (destinations.has(path) || detailPage.test(path)) return value;
 }
 

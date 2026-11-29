@@ -8,7 +8,7 @@ import type { Assignment, Classroom, DashboardData, Draft, Submission } from "./
 const priority: Record<string, number> = { revision: 0, draft: 1, new: 2, waiting: 3, completed: 4 };
 type TaskRow = Pick<Assignment, "id" | "classroom_id" | "due_at" | "created_at">;
 type TaskDraft = Pick<Draft, "title" | "body" | "updated_at">;
-type TaskSubmission = Pick<Submission, "status" | "created_at" | "version">;
+type TaskSubmission = Pick<Submission, "id" | "status" | "created_at" | "version">;
 type RankedTask = TodayTask & { created_at: string };
 function rankTask(a: TaskRow, title: string, draft?: TaskDraft, submission?: TaskSubmission): RankedTask {
   const draftAvailable = draft && (draft.title.trim() || draft.body.trim())
@@ -19,7 +19,8 @@ function rankTask(a: TaskRow, title: string, draft?: TaskDraft, submission?: Tas
     : submission?.status === "completed" ? "completed"
     : "new";
   return { id: a.id, classroom_id: a.classroom_id, created_at: a.created_at,
-    mission_snapshot: { title }, due_at: a.due_at, state, version: submission?.version ?? null };
+    mission_snapshot: { title }, due_at: a.due_at, state, version: submission?.version ?? null,
+    receipt: submission ? { id: submission.id, submittedAt: submission.created_at, status: submission.status, feedbackAt: null } : null };
 }
 const deadline = (task: TodayTask) => task.due_at ? Date.parse(task.due_at) : Number.MAX_SAFE_INTEGER;
 function compareTasks(a: RankedTask, b: RankedTask) {
@@ -34,7 +35,7 @@ async function nextClassTask(client: Awaited<ReturnType<typeof createClient>>, c
   let next: RankedTask | null = null;
   for (;;) {
     let query = client.from("assignments")
-      .select("id,classroom_id,due_at,created_at,title:mission_snapshot->>title,drafts(title,body,updated_at),submissions(status,created_at,version)")
+      .select("id,classroom_id,due_at,created_at,title:mission_snapshot->>title,drafts(title,body,updated_at),submissions(id,status,created_at,version)")
       .eq("classroom_id", classroom)
       .eq("drafts.student_id", student)
       .eq("submissions.student_id", student)
@@ -55,6 +56,20 @@ async function nextClassTask(client: Awaited<ReturnType<typeof createClient>>, c
   }
 }
 
+async function withFeedbackDates(client: Awaited<ReturnType<typeof createClient>>, state: TodayState): Promise<TodayState> {
+  const visible = state.nextTask ? [...state.tasks, state.nextTask] : state.tasks;
+  const reviewed = [...new Set(visible.flatMap(task =>
+    task.receipt && task.receipt.status !== "submitted" ? [task.receipt.id] : []))];
+  if (!reviewed.length) return state;
+  const { data, error } = await client.from("feedback").select("submission_id,created_at").in("submission_id", reviewed);
+  // Keep the verified receipt visible even when the optional feedback lookup is unavailable.
+  if (error) return state;
+  const dates = new Map(data.map(row => [row.submission_id, row.created_at]));
+  const attach = (task: TodayTask) => task.receipt
+    ? { ...task, receipt: { ...task.receipt, feedbackAt: dates.get(task.receipt.id) ?? null } } : task;
+  return { ...state, tasks: state.tasks.map(attach), nextTask: state.nextTask ? attach(state.nextTask) : state.nextTask };
+}
+
 export async function loadStudentToday(page = 1, classroom?: Classroom): Promise<TodayState | null> {
   const p = await requireProfile();
   if (p.role !== "student" || p.consent_status !== "verified") return null;
@@ -73,7 +88,7 @@ export async function loadStudentToday(page = 1, classroom?: Classroom): Promise
     const draftByAssignment = new Map(drafts.map(d => [d.assignment_id, d]));
     const tasks = assignments.map(a => rankTask(a, a.mission_snapshot.title,
       draftByAssignment.get(a.id), latest.get(a.id))).sort(compareTasks);
-    return { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask };
+    return withFeedbackDates(c, { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask });
   }
   const
     r = await c.rpc("student_today_state", {
@@ -83,7 +98,7 @@ export async function loadStudentToday(page = 1, classroom?: Classroom): Promise
     throw Error(
       "오늘 할 일을 읽지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.",
     );
-  return r.data as TodayState;
+  return withFeedbackDates(c, r.data as TodayState);
 }
 export async function loadReviewQueue(
   classroom?: string,
@@ -104,6 +119,7 @@ export async function loadReviewQueue(
       p_mission: filters.mission,
       p_wait_days: filters.waitDays,
       p_version: filters.version,
+      p_include_body: false,
     });
   if (r.error || !r.data)
     throw Error(

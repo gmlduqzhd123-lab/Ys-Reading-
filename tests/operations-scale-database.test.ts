@@ -285,6 +285,9 @@ describe("Bounded learning reads, batch consent/progression and private recovery
     expect(page.tasks).toHaveLength(8);
     expect(page.total).toBe(11);
     expect(page.tasks[0].state).toBe("revision");
+    const latest = await one("select id,created_at from public.submissions where assignment_id=$1 and student_id=$2 and version=2", [a,s]);
+    expect(page.tasks[0].receipt).toMatchObject({ id: latest.id, status: "revision_requested", feedbackAt: null });
+    expect(Date.parse(page.tasks[0].receipt.submittedAt)).toBe(new Date(latest.created_at).getTime());
     expect(JSON.stringify(page)).not.toContain("개인 수정 비밀");
     expect((await rpc("student_today_state", [2])).tasks).toHaveLength(3);
     await actor(t);
@@ -305,6 +308,10 @@ describe("Bounded learning reads, batch consent/progression and private recovery
     expect(page.total).toBe(1);
     expect(page.rows).toMatchObject([{ title: "오래된 재제출", version: 2, mission_title: "함께 읽기" }]);
     expect(page.totals.writing).toBe(2);
+    expect(page.rows[0].body).toBe("다듬어 다시 낸 글");
+    const summary = await rpc("review_queue_filtered", [c, "writing", 1, student, "함께", 7, "revision", false]);
+    expect(summary.rows[0]).not.toHaveProperty("body");
+    expect(summary.rows[0].id).toBe(page.rows[0].id);
     for (const [name, title, days, version] of [
       ["다른 학생", "함께", 7, "revision"],
       [student, "다른 활동", 7, "revision"],

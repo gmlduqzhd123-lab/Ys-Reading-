@@ -17,6 +17,7 @@ export function useTeacherWorkDraft({
   payload,
   apply,
   enabled = true,
+  previousContext,
 }: {
   owner: string;
   scope: WorkScope;
@@ -24,6 +25,7 @@ export function useTeacherWorkDraft({
   payload: WorkPayload;
   apply: (p: WorkPayload) => void;
   enabled?: boolean;
+  previousContext?: WorkPayload;
 }) {
   const contextKey = draftKey(context),
     valueKey = draftKey(payload),
@@ -35,6 +37,7 @@ export function useTeacherWorkDraft({
     [blocked, setBlocked] = useState(false),
     [conflict, setConflict] = useState(false),
     [paused, setPaused] = useState(false),
+    [readingPrevious, setReadingPrevious] = useState(false),
     [load, setLoad] = useState(0),
     [tick, setTick] = useState(0);
   const revision = useRef(0),
@@ -317,6 +320,29 @@ export function useTeacherWorkDraft({
       setMessage(e instanceof Error ? e.message : "초안을 불러오지 못했어요.");
     }
   }
+  async function restorePrevious() {
+    if (!previousContext || readingPrevious || blocked || !ready || candidate || unsavedRef.current) return;
+    const g = generation.current;
+    setReadingPrevious(true);
+    try {
+      const result = await teacherDraftAction(owner, { action: "get", scope, context: previousContext });
+      if (!active.current || generation.current !== g || unsavedRef.current) return;
+      if (!result.ok) throw Error(result.message);
+      if (!result.payload) {
+        setMessage("이 묶음에 이전 방식으로 보관한 초안이 없어요.");
+        return;
+      }
+      ref.current.apply(result.payload);
+      saved.current = "";
+      setTick(x => x + 1);
+      setMessage("기존 초안을 현재 조건에 불러왔어요. 대상 학생과 내용을 확인해 주세요.");
+    } catch (error) {
+      if (active.current && generation.current === g)
+        setMessage(error instanceof Error ? error.message : "기존 초안을 읽지 못했어요.");
+    } finally {
+      if (active.current) setReadingPrevious(false);
+    }
+  }
   function retry() {
     if (blocked) return;
     if (pendingClear.current) {
@@ -367,11 +393,14 @@ export function useTeacherWorkDraft({
   async function importFile(file: File) {
     try {
       if (file.size > 30000) throw Error("파일이 너무 커요.");
-      const p = importTeacherDraft(await file.text(), {
-        owner,
-        scope,
-        context: ref.current.context,
-      });
+      const raw = await file.text();
+      let p: WorkPayload;
+      try {
+        p = importTeacherDraft(raw, { owner, scope, context: ref.current.context });
+      } catch (error) {
+        if (!previousContext) throw error;
+        p = importTeacherDraft(raw, { owner, scope, context: previousContext });
+      }
       if (
         !window.confirm(
           "이 파일의 내용으로 현재 교사 입력을 바꿀까요? 최종 전송은 별도로 확인합니다.",
@@ -439,6 +468,8 @@ export function useTeacherWorkDraft({
     conflict,
     paused,
     restore,
+    restorePrevious: previousContext && ready && !blocked && !candidate && !unsaved ? restorePrevious : undefined,
+    readingPrevious,
     clear,
     file,
     retry,
@@ -486,6 +517,12 @@ export function TeacherWorkDraftNotice({
             이 교사 초안 지우기
           </button>
         </div>
+      )}
+      {draft.restorePrevious && (
+        <button type="button" className="button button-outline" disabled={draft.readingPrevious}
+          onClick={() => void draft.restorePrevious?.()}>
+          {draft.readingPrevious ? "기존 초안 확인 중" : "이전 방식으로 저장한 초안 불러오기"}
+        </button>
       )}
       {draft.conflict && (
         <>

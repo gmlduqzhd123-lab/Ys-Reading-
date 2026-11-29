@@ -42,10 +42,33 @@ test("feedback stays with its submission and the previous batch draft still open
   await expect(page.getByRole("button", { name: "여러 건 선택", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
   await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeDisabled();
-  await page.getByRole("button", { name: "한 건씩 보기", exact: true }).click();
-
-  const records = page.getByRole("region", { name: "검토할 기록" });
   const saved = page.getByText("교사 작성 내용을 임시 보관했어요. 최종 저장·피드백 전송은 별도로 확인해 주세요.", { exact: true });
+  const review = "/hub?tab=review&classroom=" + classroom;
+  const filter = (student: string) => review + "&" + new URLSearchParams({ reviewStudent: student });
+  const both = filter("CI 초안 확인용 학생");
+  await page.goto(both);
+  await page.getByRole("button", { name: "이전 방식으로 저장한 초안 불러오기", exact: true }).click();
+  await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
+  for (const record of [first, second]) {
+    const card = page.locator("article.review-card").filter({ hasText: record.title });
+    await card.locator("summary").click();
+    await card.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true }).check();
+  }
+  await feedback.fill("CI 학생 두 명의 조건별 초안");
+  await expect(saved).toBeVisible();
+  await page.goto(filter("CI 초안 확인용 학생 2"));
+  await page.getByRole("button", { name: "여러 건 선택", exact: true }).click();
+  await page.locator("article.review-card summary").click();
+  await checked.check();
+  await expect(feedback).toHaveValue("");
+  await feedback.fill("CI 학생 한 명의 조건별 초안");
+  await expect(saved).toBeVisible();
+  await page.goto(both);
+  await restore.click();
+  await expect(feedback).toHaveValue("CI 학생 두 명의 조건별 초안");
+
+  await page.goto(review);
+  const records = page.getByRole("region", { name: "검토할 기록" });
   await records.getByRole("button", { name: new RegExp(first.title) }).click();
   await checked.check();
   await feedback.fill("CI 첫 글에 쓴 피드백");

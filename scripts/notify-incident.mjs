@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { notificationClient } from "./lib/github-notification-client.mjs";
+import { deliverServiceRecoveries } from "./lib/service-recovery-notification.mjs";
 import {
   incidentDecision,
   marker as serviceMarker,
@@ -111,10 +112,12 @@ if (backup) {
     }),
   );
 }
+const replayed = !backup && await deliverServiceRecoveries(api, receipt.recoveries, run);
 console.log(
   JSON.stringify({
     notification: "processed",
     created: decision.create,
     recovered: decision.close.length,
+    ...(!backup ? { replayed } : {}),
   }),
 );

@@ -326,7 +326,10 @@ fixtureSql(`update public.profiles set must_change_password=false where id=
   from auth.users u cross join (values
     ('CI 먼저 제출한 글',1,'revision_requested','${randomUUID()}',12),
     ('${filterStudent.title}',2,'submitted','${randomUUID()}',8)
-  ) p(title,version,status,request,waiting) where u.email='${filterStudent.loginId}@students.bookforest.invalid';`);
+  ) p(title,version,status,request,waiting) where u.email='${filterStudent.loginId}@students.bookforest.invalid';
+  insert into public.feedback(submission_id,teacher_id,body,decision)
+  select id,'${accounts[1].id}','첫 제출판에 남긴 합성 피드백입니다.','revision_requested'
+  from public.submissions where assignment_id='${navigationAssignment.id}' and title='CI 먼저 제출한 글';`);
 const olderExportId = randomUUID();
 fixtureSql(`insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought,created_at)
   select '${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 페이지 채움 '||n),'2023-03-01','reading',repeat('CI 목록에서 제외하는 긴 본문 ',180),'2023-03-02'

@@ -175,6 +175,11 @@ test("mobile authenticated Korean writing, reload, reconnect, export and accessi
   }
   runtimeCheck.phase("open-feedback");
   await page.goto(destination);
+  await expect(page.getByRole("region", { name: "지금 할 일" }).getByText(/피드백 도착/)).toBeVisible();
+  await page.getByRole("link", { name: "이 제출판의 피드백 보기", exact: true }).click();
+  await expect(page.getByRole("region", { name: "이 제출판의 피드백", exact: true })
+    .getByText("어떤 장면을 읽고 그렇게 생각했는지 적어 보세요.", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
   await page.getByRole("region", { name: "지금 할 일" })
     .getByRole("link", { name: "피드백 읽고 고쳐 쓰기", exact: true }).click();
   const feedback = page.getByRole("region", { name: "선생님의 피드백" });

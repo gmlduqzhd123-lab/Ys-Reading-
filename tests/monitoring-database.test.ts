@@ -59,6 +59,20 @@ describe("Trusted independent monitoring", () => {
   const status = async () =>
     (await db.query<{ v: any }>("select public.service_monitor_status() v"))
       .rows[0].v;
+  it("retains completed incidents for replay beyond the ten status rows", async () => {
+    await db.exec(`insert into private.service_incidents(source, opened_at, closed_at, code)
+      select 'supabase-cron', now()-make_interval(hours=>n, mins=>5), now()-make_interval(hours=>n), 'TIMEOUT'
+      from generate_series(1,12) n;
+      insert into private.service_incidents(source, opened_at, closed_at, code)
+      values ('operator-pc', now()-interval '10 minutes', now()-interval '5 minutes', 'TIMEOUT'),
+        ('supabase-cron', now()-interval '9 days', now()-interval '8 days', 'TIMEOUT');`);
+    await db.exec("set role anon");
+    const monitor = await status();
+    expect(monitor.incidents).toHaveLength(10);
+    expect(monitor.recentRecoveries).toHaveLength(12);
+    expect(monitor.recentRecoveries.every((row: { source: string }) => row.source === "supabase-cron")).toBe(true);
+    expect(Object.keys(monitor.recentRecoveries[0]).sort()).toEqual(["closed_at","code","opened_at","source"]);
+  });
   it("publishes sanitized freshness without allowing forged checks", async () => {
     await record(new Date().toISOString(), true);
     await db.exec("set role anon");

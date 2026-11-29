@@ -5,6 +5,12 @@ export interface TodayTask {
     due_at: string | null;
     state: string;
     version: number | null;
+    receipt?: {
+      id: string;
+      submittedAt: string;
+      status: "submitted" | "revision_requested" | "completed";
+      feedbackAt: string | null;
+    } | null;
 }
 export interface TodayState {
   asOf: string;
@@ -34,6 +40,16 @@ export function reviewFilters(params: Record<string, string | undefined>, kind: 
   };
 }
 
+export function reviewBatchDraftContext(classroom: string | null, kind: ReviewState["kind"], page: number, filters: ReviewFilters) {
+  const previous = { classroom, kind, page };
+  const { student, mission, waitDays, version } = filters;
+  if (!student && !mission && !waitDays && version === "all") return { context: previous };
+  return {
+    context: { ...previous, filters: { student: student.toLowerCase(), mission: mission.toLowerCase(), waitDays, version } },
+    previous,
+  };
+}
+
 export interface ReviewState {
   asOf: string;
   classroom: string | null;
@@ -49,7 +65,6 @@ export interface ReviewState {
     student_name: string;
     kind: string;
     title: string;
-    body: string;
     version: number;
     created_at: string;
     mission_title: string | null;

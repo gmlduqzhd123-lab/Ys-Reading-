@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { refreshMonitor } from "@/lib/monitoring";
-export async function GET() {
+export async function GET(request: Request) {
   const config = getSupabaseConfig();
   if (!config)
     return NextResponse.json(
@@ -17,8 +17,13 @@ export async function GET() {
       signal: AbortSignal.timeout(5000),
     });
     if (!r.ok) throw Error("UNAVAILABLE");
+    const { recentRecoveries, ...status } = await r.json();
+    const monitor = refreshMonitor(status);
     return NextResponse.json(
-      { monitor: refreshMonitor(await r.json()) },
+      {
+        monitor: monitor && new URL(request.url).searchParams.get("recoveries") === "1" &&
+          Array.isArray(recentRecoveries) ? { ...monitor, recentRecoveries } : monitor,
+      },
       {
         headers: {
           "Cache-Control": "no-store",

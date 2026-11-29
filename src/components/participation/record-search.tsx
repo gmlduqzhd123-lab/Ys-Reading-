@@ -1,7 +1,9 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { restoreExportSelection } from "@/app/hub/export-selection-actions";
 import {
+  recordDetailHref,
   recordLabels,
   recordStatus,
   searchHref,
@@ -12,56 +14,30 @@ import {
   type SearchResult,
 } from "@/lib/classroom-insights";
 import type { Classroom } from "@/lib/data";
-import { exportSelectionLimit } from "@/lib/export-selection";
+import { exportSelectionLimit, type ExportKind } from "@/lib/export-selection";
+import { RecordText } from "./record-text";
+
+type SearchSelection = {
+  kind: RecordKind;
+  records: { id: string; title: string; version?: number }[];
+};
+const exportKind = (kind: RecordKind) => kind === "draft" ? "drafts" : kind;
+const searchKind = (kind: ExportKind): RecordKind => kind === "drafts" ? "draft" : kind;
+const selectionTitle = "책숲 · 선택한 기록";
+const removedMessage = (count: number) => `현재 내보낼 수 없는 기록 ${count}건을 선택에서 뺐어요. 남은 목록을 확인해 주세요.`;
+
+function selectionSnapshot(selection: SearchSelection, teacher: boolean, savedAt: number) {
+  return JSON.stringify({
+    kind: exportKind(selection.kind), ids: selection.records.map(item => item.id),
+    title: selectionTitle, role: teacher ? "teacher" : "student", savedAt,
+  });
+}
 
 function RecordBody({ record, owner }: { record: LearningRecord; owner: string }) {
-  const request = useRef<AbortController | null>(null);
-  const [details, setDetails] = useState<{ body: string; question: string } | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
-  useEffect(() => () => request.current?.abort(), []);
-
-  async function load() {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setState("loading");
-    setDetails(null);
-    try {
-      const query = new URLSearchParams({ id: record.id, classroom: record.classroom_id, kind: record.kind });
-      const response = await fetch("/api/record-detail?" + query, {
-        cache: "no-store",
-        headers: { "x-bookforest-actor": owner },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
-      });
-      if (!response.ok) throw Error("RECORD_UNAVAILABLE");
-      const result = await response.json();
-      if (!controller.signal.aborted) {
-        setDetails(result);
-        setState("idle");
-      }
-    } catch {
-      if (!controller.signal.aborted) setState("error");
-    }
-  }
-
-  return <details onToggle={event => {
-    if (event.currentTarget.open) void load();
-    else {
-      request.current?.abort();
-      setDetails(null);
-      setState("idle");
-    }
-  }}>
+  const [open, setOpen] = useState(false);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>기록 펼쳐 읽기</summary>
-    {state === "loading" && <p role="status">기록을 읽고 있어요…</p>}
-    {state === "error" && <div className="notice">
-      <p role="status">기록을 읽지 못했어요. 연결과 접근 권한을 확인해 주세요.</p>
-      <button type="button" className="button button-outline" onClick={() => void load()}>본문 다시 읽기</button>
-    </div>}
-    {details && <>
-      <p className="submission-body">{details.body || "아직 내용이 없어요."}</p>
-      {details.question && <p className="submission-body">질문 · {details.question}</p>}
-    </>}
+    {open && <RecordText owner={owner} id={record.id} classroom={record.classroom_id} kind={record.kind} />}
   </details>;
 }
 
@@ -84,20 +60,60 @@ export function RecordSearch({
 }) {
   const [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
-  const [selection, setSelection] = useState<{
-    kind: RecordKind;
-    records: Pick<LearningRecord, "id" | "title">[];
-  } | null>(null);
-  function toggleRecord(record: LearningRecord, checked: boolean) {
-    setSelection(current => {
-      if (current && current.kind !== record.kind) return current;
-      const records = current?.records ?? [];
-      const remaining = checked
-        ? records.some(item => item.id === record.id) || records.length >= exportSelectionLimit
-          ? records : [...records, { id: record.id, title: record.title }]
-        : records.filter(item => item.id !== record.id);
-      return remaining.length ? { kind: record.kind, records: remaining } : null;
+  const [selection, setSelection] = useState<SearchSelection | null>(null);
+  const [restoreState, setRestoreState] = useState<"loading" | "ready" | "error">("loading");
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const classroom = filters.classroom;
+  const selectionKey = `bookforest:search-selection:${owner}:${classroom}`;
+  const selectionHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    setRestoreState("loading");
+    async function restore() {
+      let raw: string | null;
+      try { raw = sessionStorage.getItem(selectionKey); } catch { raw = null; }
+      if (!raw) return;
+      const saved = await restoreExportSelection(owner, classroom, raw);
+      if (!active) return;
+      if (saved?.status === "unavailable") throw Error("SELECTION_UNAVAILABLE");
+      const next = saved?.records.length ? { kind: searchKind(saved.kind), records: saved.records } : null;
+      setSelection(next);
+      if (saved?.omittedCount) setMessage(removedMessage(saved.omittedCount));
+      try {
+        if (!next) sessionStorage.removeItem(selectionKey);
+        else if (saved?.omittedCount) sessionStorage.setItem(selectionKey, selectionSnapshot(next, teacher, saved.savedAt));
+      } catch {}
+    }
+    void restore().then(() => {
+      if (active) setRestoreState("ready");
+    }).catch(() => {
+      if (active) setRestoreState("error");
     });
+    return () => { active = false; };
+  }, [classroom, owner, selectionKey, teacher, restoreAttempt]);
+
+  function replaceSelection(next: SearchSelection | null) {
+    setSelection(next);
+    try {
+      if (next) sessionStorage.setItem(selectionKey, selectionSnapshot(next, teacher, Date.now()));
+      else sessionStorage.removeItem(selectionKey);
+    } catch {}
+  }
+  function toggleRecord(record: LearningRecord, checked: boolean) {
+    if (selection && selection.kind !== record.kind) return;
+    const records = selection?.records ?? [];
+    if (checked && (records.length >= exportSelectionLimit || records.some(item => item.id === record.id))) return;
+    const remaining = checked
+      ? [...records, { id: record.id, title: record.title, version: record.kind === "writing" ? record.version : undefined }]
+      : records.filter(item => item.id !== record.id);
+    replaceSelection(remaining.length ? { kind: record.kind, records: remaining } : null);
+  }
+  function removeFromSelection(id?: string) {
+    if (!selection) return;
+    const remaining = id ? selection.records.filter(item => item.id !== id) : [];
+    replaceSelection(remaining.length ? { ...selection, records: remaining } : null);
+    selectionHeading.current?.focus();
   }
   const invalid = (field: keyof SearchFieldErrors) => ({
     "aria-labelledby": `search-${field}-label`,
@@ -106,21 +122,30 @@ export function RecordSearch({
   });
   const showError = (field: keyof SearchFieldErrors) => fieldErrors[field] &&
     <span className="form-help" id={`search-${field}-error`}>{fieldErrors[field]}</span>;
-  async function download(kind: RecordKind, ids: string[], format: "docx" | "csv") {
+  async function download(kind: RecordKind, ids: string[], format: "docx" | "csv", selected?: SearchSelection) {
     if (busy || !ids.length) return;
     setBusy(true);
     setMessage("");
     try {
+      if (selected) {
+        const saved = await restoreExportSelection(owner, classroom, selectionSnapshot(selected, teacher, Date.now()));
+        if (saved?.status !== "restored") throw Error("선택 목록을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+        if (saved.omittedCount) {
+          replaceSelection(saved.records.length ? { kind, records: saved.records } : null);
+          setMessage(removedMessage(saved.omittedCount));
+          return;
+        }
+      }
       const r = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-bookforest-actor": owner },
         body: JSON.stringify({
-          kind: kind === "draft" ? "drafts" : kind,
+          kind: exportKind(kind),
           ids,
           classroom: filters.classroom || undefined,
           format,
           requestId: crypto.randomUUID(),
-          title: "책숲 · 선택한 기록",
+          title: selectionTitle,
         }),
       });
       if (!r.ok) throw Error((await r.json()).error ?? "저장하지 못했어요.");
@@ -152,7 +177,7 @@ export function RecordSearch({
           제출 전 학생 초안은 학생 본인만 볼 수 있어요.
         </p>
       )}
-      <form action="/hub" className="record-filters">
+      <form action="/hub" className="record-filters" key={searchHref(filters, { page: 1 })}>
         <input type="hidden" name="tab" value="search" />
         <input type="hidden" name="classroom" value={filters.classroom} />
         <label className="field">
@@ -230,21 +255,39 @@ export function RecordSearch({
           <p role="status">
             전체 {data.total}건 · {data.page}페이지 · 한 페이지 25건
           </p>
-          {(data.rows.length > 0 || selection) && <section className="panel" aria-labelledby="search-export-heading">
-            <h3 id="search-export-heading">선택한 기록 내보내기</h3>
+          {(data.rows.length > 0 || selection || restoreState !== "ready") && <section className="panel" aria-labelledby="search-export-heading">
+            <h3 id="search-export-heading" ref={selectionHeading} tabIndex={-1}>선택한 기록 내보내기</h3>
+            {restoreState === "loading" && <p role="status">이전에 고른 기록을 확인하고 있어요.</p>}
+            {restoreState === "error" && <div className="notice">
+              <p role="status">이전 선택을 불러오지 못했어요.</p>
+              <div className="button-row">
+                <button type="button" className="button button-outline" onClick={() => setRestoreAttempt(n => n + 1)}>선택 목록 다시 확인</button>
+                <button type="button" className="button button-outline" onClick={() => {
+                  replaceSelection(null);
+                  setRestoreState("ready");
+                }}>새로 선택하기</button>
+              </div>
+            </div>}
             <p role="status">선택한 검색 기록 {selection?.records.length ?? 0}건</p>
             <p className="form-help">같은 종류의 기록을 여러 페이지에서 골라 한 파일로 저장할 수 있어요.</p>
             {selection && <>
               <details>
                 <summary>선택 목록 · {recordLabels[selection.kind]}</summary>
-                <ol>{selection.records.map(record => <li key={record.id}>{record.title || "제목 없는 기록"}</li>)}</ol>
+                <ol>{selection.records.map(record => {
+                  const label = (record.title || "제목 없는 기록") + (record.version ? ` · ${record.version}번째 글` : "");
+                  return <li key={record.id}>
+                    <span>{label}{" "}</span>
+                    <button type="button" className="button button-outline" disabled={busy}
+                      aria-label={label + " 선택 해제"} onClick={() => removeFromSelection(record.id)}>선택 해제</button>
+                  </li>;
+                })}</ol>
               </details>
               <div className="button-row">
                 <button type="button" className="button button-primary" disabled={busy}
-                  onClick={() => void download(selection.kind, selection.records.map(record => record.id), "docx")}>선택 기록 Word 저장</button>
+                  onClick={() => void download(selection.kind, selection.records.map(record => record.id), "docx", selection)}>선택 기록 Word 저장</button>
                 <button type="button" className="button button-outline" disabled={busy}
-                  onClick={() => void download(selection.kind, selection.records.map(record => record.id), "csv")}>선택 기록 CSV 저장</button>
-                <button type="button" className="button button-outline" disabled={busy} onClick={() => setSelection(null)}>선택 모두 해제</button>
+                  onClick={() => void download(selection.kind, selection.records.map(record => record.id), "csv", selection)}>선택 기록 CSV 저장</button>
+                <button type="button" className="button button-outline" disabled={busy} onClick={() => removeFromSelection()}>선택 모두 해제</button>
               </div>
             </>}
           </section>}
@@ -270,7 +313,7 @@ export function RecordSearch({
               <label className="hub-check">
                 <input type="checkbox" aria-label={`${r.title || "제목 없는 기록"} 내보내기 선택`}
                   checked={selection?.kind === r.kind && selection.records.some(record => record.id === r.id)}
-                  disabled={busy || !!(selection && (selection.kind !== r.kind ||
+                  disabled={busy || restoreState !== "ready" || !!(selection && (selection.kind !== r.kind ||
                     (selection.records.length >= exportSelectionLimit && !selection.records.some(record => record.id === r.id))))}
                   onChange={event => toggleRecord(r, event.target.checked)} />
                 이 기록 내보내기에 담기
@@ -283,18 +326,9 @@ export function RecordSearch({
                 >
                   Word 사본 저장
                 </button>
-                {r.assignment_id && (
-                  <Link
-                    className="text-link"
-                    href={
-                      teacher
-                        ? "/hub?tab=review"
-                        : `/app/work/${r.assignment_id}`
-                    }
-                  >
-                    {teacher ? "교사 확인함" : "미션·피드백 보기"} →
-                  </Link>
-                )}
+                <Link className="text-link" prefetch={false} href={recordDetailHref(r, searchHref(filters))}>
+                  {r.kind === "writing" ? "이 제출판·피드백 열기" : "이 기록 열기"} →
+                </Link>
               </div>
             </article>
           ))}

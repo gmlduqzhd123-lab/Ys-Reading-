@@ -319,7 +319,7 @@ export function LearningHub({
               )}
               {tab === "search" && (
                 <RecordSearch
-                  key={JSON.stringify([data.profile.id, { ...filters, page: 1 }])}
+                  key={`${data.profile.id}:${filters.classroom}`}
                   data={search ?? null}
                   filters={filters}
                   error={searchError}

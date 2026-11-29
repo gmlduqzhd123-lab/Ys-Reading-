@@ -85,6 +85,16 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await expect(page.getByText("선생님께 제출됨", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => Object.keys(sessionStorage)
     .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
+  runtimeCheck.phase("student-today-exact-receipt");
+  await page.goto("/hub?tab=today&classroom=" + classroom);
+  await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
+  await page.getByRole("link", { name: "접수 기록 보기", exact: true }).click();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await expect(page.getByText(text, { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
+  expect(new URL(page.url()).searchParams.get("classroom")).toBe(classroom);
+  await page.goto("/hub?tab=today&classroom=");
+  await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
 });
 
 test("filters the teacher queue and saves selected search records across pages", async ({ page, runtimeCheck }, info) => {
@@ -106,15 +116,45 @@ test("filters the teacher queue and saves selected search records across pages",
   await expect(list.getByRole("button", { name: new RegExp(filterRecord.title) })).toBeVisible();
   await expect(list.getByRole("button", { name: new RegExp(reviewRecords[0].title) })).toHaveCount(0);
   await expect(page.getByText("검토 목록 필터 · 1건", { exact: true })).toBeVisible();
+  const hiddenBody = "검토 필터용 합성 글입니다.";
+  expect(await page.content()).not.toContain(hiddenBody);
+  let disconnect = true;
+  await page.route(url => url.pathname === "/api/record-detail", async route => {
+    if (!disconnect) return route.continue();
+    disconnect = false;
+    await route.fulfill({ status: 503, json: { error: "CI connection interrupted" } });
+  });
   await list.getByRole("button", { name: new RegExp(filterRecord.title) }).click();
   await expect(page.getByRole("heading", { name: new RegExp(filterRecord.title) })).toBeVisible();
+  const checked = page.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true });
+  await expect(page.getByRole("button", { name: "본문 다시 읽기", exact: true })).toBeVisible();
+  await expect(checked).toBeDisabled();
+  await page.getByRole("button", { name: "본문 다시 읽기", exact: true }).click();
+  await expect(page.getByText(hiddenBody, { exact: true })).toBeVisible();
+  await expect(checked).toBeEnabled();
+
+  runtimeCheck.phase("teacher-open-exact-search-version");
+  const writing = new URLSearchParams({ tab: "search", classroom, kind: "writing", q: hiddenBody });
+  await page.goto("/hub?" + writing);
+  const cards = page.locator("article.search-record");
+  const older = cards.filter({ has: page.getByRole("heading", { name: "CI 먼저 제출한 글", exact: true }) });
+  await older.getByRole("link", { name: /이 제출판·피드백 열기/ }).click();
+  await expect(page.getByRole("heading", { name: "CI 먼저 제출한 글", exact: true })).toBeVisible();
+  await expect(page.getByText("첫 제출판에 남긴 합성 피드백입니다.", { exact: true })).toBeVisible();
+  await expect(checked).toHaveCount(0);
+  await page.getByRole("link", { name: "검색 결과로 돌아가기", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "검색어", exact: true })).toHaveValue(hiddenBody);
+  expect(new URL(page.url()).searchParams.get("classroom")).toBe(classroom);
+  await cards.filter({ has: page.getByRole("heading", { name: filterRecord.title, exact: true }) })
+    .getByRole("link", { name: /이 제출판·피드백 열기/ }).click();
+  await expect(page.getByRole("heading", { name: new RegExp(filterRecord.title) })).toBeVisible();
+  await expect(checked).toBeEnabled();
 
   runtimeCheck.phase("teacher-search-summary-and-detail");
   const search = new URLSearchParams({
     tab: "search", kind: "reading", classroom: fixture.classroom, q: "CI 페이지 채움",
   });
   await page.goto("/hub?" + search);
-  const cards = page.locator("article.search-record");
   await expect(cards).toHaveCount(25);
   const first = cards.first();
   const firstTitle = await first.getByRole("heading", { level: 3 }).innerText();
@@ -140,22 +180,36 @@ test("filters the teacher queue and saves selected search records across pages",
   await second.getByRole("checkbox", { name: secondTitle + " 내보내기 선택", exact: true }).check();
   await expect(page.getByText("선택한 검색 기록 2건", { exact: true })).toBeVisible();
 
+  runtimeCheck.phase("restore-search-selection-and-remove-a-record-from-another-page");
+  await page.evaluate(({ owner, classroom }) => {
+    const key = `bookforest:search-selection:${owner}:${classroom}`;
+    const saved = JSON.parse(sessionStorage.getItem(key)!);
+    saved.ids.push(crypto.randomUUID());
+    sessionStorage.setItem(key, JSON.stringify(saved));
+  }, { owner: teacher.id, classroom: fixture.classroom });
+  await page.reload();
+  await expect(page.getByText(/현재 내보낼 수 없는 기록 1건/)).toBeVisible();
+  await expect(page.getByText("선택한 검색 기록 2건", { exact: true })).toBeVisible();
+  await page.getByText("선택 목록 · 독서 기록", { exact: true }).click();
+  await page.getByRole("button", { name: firstTitle + " 선택 해제", exact: true }).click();
+  await expect(page.getByText("선택한 검색 기록 1건", { exact: true })).toBeVisible();
+
   runtimeCheck.phase("teacher-export-search-selection");
   const savingCSV = page.waitForEvent("download");
   await page.getByRole("button", { name: "선택 기록 CSV 저장", exact: true }).click();
   const csv = await savingCSV;
   expect(csv.suggestedFilename()).toMatch(/\.csv$/);
   const lines = fs.readFileSync((await csv.path())!, "utf8").split("\r\n");
-  expect(lines[1]).toContain(firstTitle);
-  expect(lines[2]).toContain(secondTitle);
-  expect(lines[2]).toContain(marker);
+  expect(lines[1]).toContain(secondTitle);
+  expect(lines[1]).toContain(marker);
+  expect(lines).toHaveLength(2);
   if (info.project.name === "chromium") {
     const savingWord = page.waitForEvent("download");
     await page.getByRole("button", { name: "선택 기록 Word 저장", exact: true }).click();
     const word = await savingWord;
     const docx = await JSZip.loadAsync(fs.readFileSync((await word.path())!));
     const xml = await docx.file("word/document.xml")!.async("text");
-    expect(xml).toContain(firstTitle);
+    expect(xml).not.toContain(firstTitle + "<");
     expect(xml).toContain(secondTitle);
   }
 });

@@ -25,18 +25,41 @@ const fastActivity = `case when e.consent_status='verified' and e.account_active
  (select r.updated_at from public.learning_record_index r where r.kind='draft' and r.classroom_id=e.classroom_id and r.student_id=e.student_id order by r.updated_at desc limit 1)) else null end last_activity`;
 const priorActivity =
   "recent_activity as materialized(select r.classroom_id,r.student_id,max(r.updated_at) last_activity from public.learning_record_index r join classes c on c.id=r.classroom_id group by r.classroom_id,r.student_id), ";
+const baselineQueue = fs.readFileSync("supabase/migrations/20261129041059_classroom_workflow_reliability.sql", "utf8")
+  .match(/create function public\.review_queue_filtered\([\s\S]+?end \$\$;/)?.[0]
+  .replace("public.review_queue_filtered(", "pg_temp.review_queue_before(");
+if (!baselineQueue) throw Error("QUEUE_BASELINE_MISSING");
 const sql = `begin;set local statement_timeout='15s';
 insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought) select '${f.classroom}','${f.mobile.id}',jsonb_build_object('title','CI-SCALE-'||n),'2025-01-01'::date+(n%365),'reading',repeat('합성 누적 자료입니다. ',30) from generate_series(1,30000)n;
-analyze public.reading_logs;create temp table scale_metrics(scenario text,ms numeric,total integer,returned integer);grant all on scale_metrics to authenticated;
+insert into public.reading_logs(classroom_id,student_id,book,read_on,status,thought,created_at)
+select '${f.classroom}','${f.mobile.id}',jsonb_build_object('title','CI-QUEUE-'||n),'2025-01-01','completed',
+  repeat('합성 검토 본문 ',150),now()-interval '60 days' from generate_series(1,1500)n;
+analyze public.reading_logs;create temp table scale_metrics(scenario text,ms numeric,total integer,returned integer,payload_bytes integer);grant all on scale_metrics to authenticated;
+${baselineQueue}
 do $baseline$declare d text;begin d:=pg_get_functiondef('public.teacher_overview(uuid,integer)'::regprocedure);d:=replace(d,${quote(fastActivity)},'ra.last_activity');if position('ra.last_activity' in d)=0 then raise exception 'BASELINE_ANCHOR_MISSING';end if;d:=replace(d,'students as materialized(select e.*,',${quote(priorActivity)}||'students as materialized(select e.*,');d:=replace(d,'from roster e)','from roster e left join recent_activity ra using(classroom_id,student_id))');d:=replace(d,'public.teacher_overview(','pg_temp.overview_before_v05(');execute d;end $baseline$;
 set local role authenticated;
 do $$declare started timestamptz;r jsonb;baseline jsonb;q text;label text;begin perform set_config('request.jwt.claim.sub','${f.accounts[1].id}',true);perform set_config('request.jwt.claims',${quote(JSON.stringify(claims))},true);
-for q,label in select * from(values('','all'),('CI-SCALE-23456','selective'),('NO-SCALE-MATCH-UNIQUE','none'))x(q,label) loop started:=clock_timestamp();r:=public.record_search('reading','${f.classroom}',null,q,null,null,'',1);if(label='all' and(r->>'total')::integer<30000)or(label='selective' and(r->>'total')::integer<>1)or(label='none' and(r->>'total')::integer<>0)then raise exception 'SCALE_RESULT_MISMATCH';end if;insert into scale_metrics values(label,round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'));end loop;
+for q,label in select * from(values('','search_all'),('CI-SCALE-23456','search_selective'),('NO-SCALE-MATCH-UNIQUE','search_none'))x(q,label) loop
+  started:=clock_timestamp();
+  r:=public.record_search_summary('reading','${f.classroom}',null,q,null,null,'',1);
+  if (label='search_all' and (r->>'total')::integer<31500)
+    or (label='search_selective' and (r->>'total')::integer<>1)
+    or (label='search_none' and (r->>'total')::integer<>0)
+    or exists(select 1 from jsonb_array_elements(r->'rows') x where x?'body') then raise exception 'SCALE_RESULT_MISMATCH';end if;
+  insert into scale_metrics values(label,round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'),octet_length(r::text));
+end loop;
+started:=clock_timestamp();baseline:=pg_temp.review_queue_before('${f.classroom}','reading',1,'','',0,'all');
+insert into scale_metrics values('queue_before',round(extract(epoch from(clock_timestamp()-started))*1000),(baseline->>'total')::integer,jsonb_array_length(baseline->'rows'),octet_length(baseline::text));
+started:=clock_timestamp();r:=public.review_queue_filtered('${f.classroom}','reading',1,'','',0,'all',false);
+insert into scale_metrics values('queue_summary',round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'),octet_length(r::text));
+if(r->>'total')::integer<1500 or jsonb_array_length(r->'rows')<>20 or octet_length(r::text)>=octet_length(baseline::text)
+  or (baseline-'asOf')||jsonb_build_object('rows',(select jsonb_agg(x-'body' order by n) from jsonb_array_elements(baseline->'rows') with ordinality as a(x,n)))<>(r-'asOf')
+  then raise exception 'SCALE_QUEUE_PAYLOAD_MISMATCH';end if;
 started:=clock_timestamp();baseline:=pg_temp.overview_before_v05('${f.classroom}',1);insert into scale_metrics values('overview_before',round(extract(epoch from(clock_timestamp()-started))*1000),null,jsonb_array_length(baseline->'students'));
 started:=clock_timestamp();r:=public.teacher_overview('${f.classroom}',1);insert into scale_metrics values('overview',round(extract(epoch from(clock_timestamp()-started))*1000),null,jsonb_array_length(r->'students'));if r<>baseline then raise exception 'OVERVIEW_RESULT_MISMATCH';end if;
 started:=clock_timestamp();r:=public.classroom_workshop_query('${f.classroom}','evidence',1,jsonb_build_object('student','${f.mobile.id}','status','reading'));insert into scale_metrics values('workshop_evidence_all',round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'items'));if(r->>'total')::integer<30000 or jsonb_array_length(r->'items')<>30 then raise exception 'WORKSHOP_PAGING_MISMATCH';end if;
 started:=clock_timestamp();r:=public.classroom_workshop_query('${f.classroom}','evidence',1,jsonb_build_object('student','${f.mobile.id}','q','CI-SCALE-29999'));insert into scale_metrics values('workshop_evidence_selective',round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'items'));if(r->>'total')::integer<>1 then raise exception 'WORKSHOP_SEARCH_MISMATCH';end if;
-end $$;reset role;select jsonb_build_object('engine','isolated-native-PostgreSQL','syntheticRecords',30000,'metrics',(select jsonb_agg(to_jsonb(x)) from scale_metrics x));rollback;`;
+end $$;reset role;select jsonb_build_object('engine','isolated-native-PostgreSQL','syntheticRecords',31500,'metrics',(select jsonb_agg(to_jsonb(x)) from scale_metrics x));rollback;`;
 let output: string;
 try {
   output = execFileSync(

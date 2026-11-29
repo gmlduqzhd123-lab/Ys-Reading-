@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { Classroom } from "@/lib/data";
-import { reviewFilters, type ReviewFilters, type ReviewState } from "@/lib/learning-queues";
+import { reviewBatchDraftContext, reviewFilters, type ReviewFilters, type ReviewState } from "@/lib/learning-queues";
 import { feedbackStarters } from "@/lib/participation";
 import { Field } from "@/components/hub/shared";
 import { useTeacherWorkDraft, TeacherWorkDraftNotice } from "@/components/teacher-work-draft";
 import { ParticipationForm, TextArea, value } from "./form";
 import { ReviewHistory } from "./review-history";
+import { RecordText, RecordTextContent, type RecordTextData } from "./record-text";
 
 type ReviewMode = "one" | "batch";
 
@@ -18,12 +19,14 @@ export function ReviewQueue({
   showClassFilter = true,
   basePath = "/hub?tab=review",
   owner,
+  focused,
 }: {
   state: ReviewState;
   classes: Classroom[];
   showClassFilter?: boolean;
   basePath?: string;
   owner: string;
+  focused?: RecordTextData & { id: string };
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -40,9 +43,11 @@ export function ReviewQueue({
   const filterActive = !!(filters.student || filters.mission || filters.waitDays || filters.version !== "all");
 
   const [mode, setMode] = useState<ReviewMode>("one");
-  const [currentId, setCurrentId] = useState<string | undefined>(() => params.get("reviewRecord") ?? undefined);
+  const [currentId, setCurrentId] = useState<string | undefined>(() => focused?.id ?? params.get("reviewRecord") ?? undefined);
   const [selected, setSelected] = useState<string[]>([]);
-  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [read, setRead] = useState<Set<string>>(new Set());
+  const [loaded, setLoaded] = useState<Set<string>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [handled, setHandled] = useState<string[]>([]);
   const [body, setBody] = useState("");
   const [decision, setDecision] = useState("completed");
@@ -54,13 +59,15 @@ export function ReviewQueue({
   const resultRef = useRef<HTMLDivElement>(null);
   const queue = rows.filter(row => !handled.includes(row.id));
   const current = mode === "one" ? queue.find(row => row.id === currentId) ?? pendingReview?.record : undefined;
+  const batchDraft = reviewBatchDraftContext(state.classroom, kind, page, filters);
 
   const draft = useTeacherWorkDraft({
     owner,
     scope: "review",
     context: current
       ? { classroom: current.classroom_id, kind, record: current.id }
-      : { classroom: classId || null, kind, page },
+      : batchDraft.context,
+    previousContext: current ? undefined : batchDraft.previous,
     payload: { selected, body, decision },
     enabled: selected.length > 0,
     apply: payload => {
@@ -73,7 +80,7 @@ export function ReviewQueue({
         selectRecord(undefined);
       }
       setSelected(ids);
-      setOpened(new Set());
+      setRead(new Set());
       setBody(typeof payload.body === "string" ? payload.body : "");
       setDecision(payload.decision === "revision_requested" ? "revision_requested" : "completed");
     },
@@ -89,13 +96,16 @@ export function ReviewQueue({
 
   function resetInput() {
     setSelected([]);
-    setOpened(new Set());
+    setRead(new Set());
+    setLoaded(new Set());
+    setExpanded(new Set());
     setBody("");
     setDecision("completed");
   }
 
   function selectRecord(id: string | undefined) {
     setCurrentId(id);
+    if (focused) return;
     const url = new URL(window.location.href);
     if (id) url.searchParams.set("reviewRecord", id);
     else url.searchParams.delete("reviewRecord");
@@ -119,9 +129,14 @@ export function ReviewQueue({
   }
 
   function markRead(id: string, checked: boolean) {
-    if (mode === "one" && checked) setOpened(new Set([id]));
+    updateMembership(setRead, id, checked);
     setSelected(old => checked ? [...new Set([...old, id])] : old.filter(value => value !== id));
   }
+  const readyToRead = (id: string) => id === focused?.id || loaded.has(id);
+  const contentReady = useCallback((id: string, ready: boolean) => {
+    updateMembership(setLoaded, id, ready);
+    if (!ready) updateMembership(setRead, id, false);
+  }, []);
 
   const result = notice && (
     <div className="notice review-result" ref={resultRef} tabIndex={-1}>
@@ -165,7 +180,7 @@ export function ReviewQueue({
         label={kind === "reading" ? "읽은 기록 확인·보상 반영"
           : isBatch ? "선택한 최신 글 검토 완료"
           : decision === "revision_requested" ? "고쳐쓰기 피드백 보내기" : "이 글 확인 완료"}
-        disabled={draft.blocked || selected.some(id => !opened.has(id) || !queue.some(row => row.id === id))}
+        disabled={draft.blocked || selected.some(id => !read.has(id) || !readyToRead(id) || !queue.some(row => row.id === id))}
         onBusyChange={busy => setPendingReview(busy ? { record: current } : null)}
         onSuccess={async () => {
           await draft.clear();
@@ -181,7 +196,7 @@ export function ReviewQueue({
           resetInput();
         }}
         payload={() => ({
-          items: selected.map(id => ({ id, kind, read: opened.has(id) })),
+          items: selected.map(id => ({ id, kind, read: read.has(id) && readyToRead(id) })),
           body,
           decision: kind === "reading" ? "completed" : decision,
         })}
@@ -218,6 +233,33 @@ export function ReviewQueue({
   function recordTitle(row: ReviewState["rows"][number]) {
     return row.student_name + " · " + row.title + (row.version ? ` · ${row.version}번째 글` : " · 독서 기록");
   }
+
+  const detail = current && (
+    <section key={current.id} className="panel review-card review-detail" aria-labelledby="review-detail-heading">
+      {!focused && <button type="button" className="button button-outline" disabled={sending} onClick={openList}>목록으로 돌아가기</button>}
+      <h3 id="review-detail-heading" ref={detailRef} tabIndex={-1}>{recordTitle(current)}</h3>
+      {current.mission_title && <p className="form-help">미션 · {current.mission_title}</p>}
+      {focused ? <RecordTextContent data={focused} /> : <RecordText id={current.id} classroom={current.classroom_id}
+        owner={owner} kind={kind} onReady={contentReady} />}
+      {kind === "writing" && <ReviewHistory submission={current.id} />}
+      <label className="hub-check">
+        <input type="checkbox" checked={selected.includes(current.id) && read.has(current.id)}
+          disabled={sending || draft.blocked || !readyToRead(current.id)}
+          onChange={event => markRead(current.id, event.target.checked)} />
+        이 기록을 읽고 확인했어요
+      </label>
+      {controls}
+    </section>
+  );
+
+  if (focused) return (
+    <section className="review-queue" data-hub-dirty={draft.unsaved || sending}>
+      <h1>학생 기록 확인</h1>
+      {result}
+      {current && <TeacherWorkDraftNotice draft={draft} />}
+      {detail}
+    </section>
+  );
 
   return (
     <div className="review-queue" data-hub-dirty={draft.unsaved || sending}>
@@ -315,16 +357,16 @@ export function ReviewQueue({
           {queue.length > 0 && <p className="form-help">기록을 펼쳐 읽고 표시하면 한 번에 20건까지 처리할 수 있어요.</p>}
           {queue.map(row => (
             <article key={row.id} className="review-card">
-              <details id={"review-" + row.id} onToggle={event => {
-                if (event.currentTarget.open) setOpened(old => new Set([...old, row.id]));
-              }}>
+              <details id={"review-" + row.id} onToggle={event => updateMembership(setExpanded, row.id, event.currentTarget.open)}>
                 <summary>{recordTitle(row)}</summary>
-                <p className="submission-body">{row.body}</p>
-                {row.kind === "writing" && <ReviewHistory submission={row.id} />}
+                {expanded.has(row.id) && <>
+                  <RecordText id={row.id} classroom={row.classroom_id} owner={owner} kind={kind} onReady={contentReady} />
+                  {row.kind === "writing" && <ReviewHistory submission={row.id} />}
+                </>}
               </details>
               <label className="hub-check">
-                <input type="checkbox" checked={selected.includes(row.id)}
-                  disabled={sending || !opened.has(row.id) || (!selected.includes(row.id) && selected.length >= 20)}
+                <input type="checkbox" checked={selected.includes(row.id) && read.has(row.id)}
+                  disabled={sending || draft.blocked || !readyToRead(row.id) || (!selected.includes(row.id) && selected.length >= 20)}
                   onChange={event => markRead(row.id, event.target.checked)} />
                 이 기록을 읽고 확인했어요
               </label>
@@ -346,21 +388,7 @@ export function ReviewQueue({
             ))}
             {paging}
           </section>
-          {current && (
-            <section key={current.id} className="panel review-card review-detail" aria-labelledby="review-detail-heading">
-              <button type="button" className="button button-outline" disabled={sending} onClick={openList}>목록으로 돌아가기</button>
-              <h3 id="review-detail-heading" ref={detailRef} tabIndex={-1}>{recordTitle(current)}</h3>
-              {current.mission_title && <p className="form-help">미션 · {current.mission_title}</p>}
-              <p className="submission-body">{current.body}</p>
-              {kind === "writing" && <ReviewHistory submission={current.id} />}
-              <label className="hub-check">
-                <input type="checkbox" checked={selected.includes(current.id) && opened.has(current.id)}
-                  disabled={sending || draft.blocked} onChange={event => markRead(current.id, event.target.checked)} />
-                이 기록을 읽고 확인했어요
-              </label>
-              {controls}
-            </section>
-          )}
+          {detail}
         </div>
       )}
       <details className="panel">
@@ -374,4 +402,18 @@ export function ReviewQueue({
       </details>
     </div>
   );
+}
+
+function updateMembership(
+  set: React.Dispatch<React.SetStateAction<Set<string>>>,
+  id: string,
+  member: boolean,
+) {
+  set(current => {
+    if (current.has(id) === member) return current;
+    const next = new Set(current);
+    if (member) next.add(id);
+    else next.delete(id);
+    return next;
+  });
 }

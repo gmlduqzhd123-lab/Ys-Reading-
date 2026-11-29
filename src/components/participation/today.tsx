@@ -1,7 +1,9 @@
 "use client";
 import Link from "next/link";
 import { BookOpen, Feather, Sprout } from "lucide-react";
-import type { TodayState } from "@/lib/learning-queues";
+import type { TodayState, TodayTask } from "@/lib/learning-queues";
+import { recordDetailHref } from "@/lib/classroom-insights";
+import { formatKoreanDate } from "@/lib/rules";
 import type { Classroom } from "@/lib/data";
 import { hubHref, withClassroom } from "@/lib/hub-navigation";
 const labels: Record<string, string> = {
@@ -11,6 +13,24 @@ const labels: Record<string, string> = {
   waiting: "제출한 글·피드백 보기",
   completed: "완성한 작품 보기",
 };
+const minutes = { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false } as const;
+function TaskReceipt({ task, from }: { task: TodayTask; from: string }) {
+  const receipt = task.receipt;
+  if (!receipt) return null;
+  return <p>
+    <span>{task.version}번째 글 접수 · </span>
+    <time dateTime={receipt.submittedAt}>{formatKoreanDate(receipt.submittedAt, minutes)}</time>
+    {receipt.status === "submitted" && " · 선생님 확인 대기"}
+    {receipt.feedbackAt && <>
+      {" · 피드백 도착 "}
+      <time dateTime={receipt.feedbackAt}>{formatKoreanDate(receipt.feedbackAt, minutes)}</time>
+    </>}
+    {" · "}
+    <Link className="text-link" href={recordDetailHref({
+      kind: "writing", id: receipt.id, classroom_id: task.classroom_id,
+    }, from)} prefetch={false}>{receipt.feedbackAt ? "이 제출판의 피드백 보기" : "접수 기록 보기"}</Link>
+  </p>;
+}
 export function Today({
   state,
   classes,
@@ -20,6 +40,7 @@ export function Today({
   classes: Classroom[];
   classroom: string;
 }) {
+  const from = hubHref("today", classroom, { todayPage: state.page });
   const active = classes.some((c) => c.term_state !== "archived"),
     next = state.page === 1
       ? state.nextTask === undefined
@@ -48,6 +69,7 @@ export function Today({
                 }) : "마감일 없음",
               ].filter(Boolean).join(" · ")}
             </p>
+            <TaskReceipt task={next} from={from} />
           </div>
           <Link className="button button-primary" href={withClassroom(`/app/work/${next.id}`, classroom)}>
             {labels[next.state]}
@@ -121,10 +143,11 @@ export function Today({
             <div>
               <h3>{t.mission_snapshot.title}</h3>
               <p>
-                {t.version ? `${t.version}번째 글 · ` : ""}
+                {t.version && !t.receipt ? `${t.version}번째 글 · ` : ""}
                 {labels[t.state]}
                 {t.state === "draft" ? " · 서버에 저장한 초안이 있어요" : ""}
               </p>
+              <TaskReceipt task={t} from={from} />
             </div>
             <Link className="button button-outline" href={withClassroom(`/app/work/${t.id}`, classroom)}>
               {labels[t.state]}

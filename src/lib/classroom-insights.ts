@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hubHref } from "./hub-navigation";
 const day = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -63,6 +64,8 @@ export function parseSearchForm(params: Record<string, unknown>) {
 
 export const recordKinds = ["reading", "writing", "draft"] as const;
 export type RecordKind = (typeof recordKinds)[number];
+export const recordLookupSchema = z.object({ id: z.uuid(), classroom: z.uuid(), kind: z.enum(recordKinds) });
+export type RecordLookup = z.infer<typeof recordLookupSchema>;
 export type LearningRecord = {
   kind: RecordKind;
   id: string;
@@ -144,6 +147,28 @@ export function searchHref(
 ) {
   const params = new URLSearchParams({ tab: "search" });
   for (const [k, v] of Object.entries({ ...filters, ...changes }))
-    if (v !== "" && v !== undefined && v !== null) params.set(k, String(v));
+    if (v !== undefined && v !== null && (v !== "" || k === "classroom")) params.set(k, String(v));
   return "/hub?" + params;
+}
+
+export function recordDetailHref(record: { id: string; classroom_id: string; kind: RecordKind }, from: string) {
+  const params = new URLSearchParams({ classroom: record.classroom_id, kind: record.kind, from });
+  return "/records/" + record.id + "?" + params;
+}
+
+export function recordReturnHref(from: unknown, classroom: string) {
+  const fallback = searchHref({ classroom });
+  if (typeof from !== "string" || !from.startsWith("/hub?") || from.length > 1200) return fallback;
+  const query = new URLSearchParams(from.slice(5));
+  if (query.get("tab") === "search") {
+    const parsed = parseSearchForm(Object.fromEntries(query));
+    if (parsed.valid) return searchHref(parsed.filters);
+  }
+  if (query.get("tab") === "today") {
+    const selected = query.get("classroom");
+    const page = Number(query.get("todayPage") ?? 1);
+    if ((selected === "" || selected === classroom) && Number.isInteger(page) && page >= 1 && page <= 100000)
+      return hubHref("today", selected, { todayPage: page });
+  }
+  return fallback;
 }
