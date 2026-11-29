@@ -73,6 +73,8 @@ export type LearningRecord = {
   student_name: string;
   title: string;
   recorded_on: string;
+  created_at?: string;
+  verified?: boolean;
   status: string;
   version: number;
   assignment_id: string | null;
@@ -141,6 +143,10 @@ export const recordStatus: Record<string, string> = {
   revision_requested: "고쳐쓰기",
   draft: "작성 중",
 };
+export function readingRecordStatus(status: string, verified: boolean) {
+  if (verified) return "교사 확인 완료";
+  return status === "completed" ? "완독 · 확인 대기" : "읽는 중";
+}
 export function searchHref(
   filters: Partial<SearchFilters>,
   changes: Partial<SearchFilters> = {},
@@ -156,13 +162,18 @@ export function recordDetailHref(record: { id: string; classroom_id: string; kin
   return "/records/" + record.id + "?" + params;
 }
 
-export function recordReturnHref(from: unknown, classroom: string) {
+export const searchRecordElementId = (kind: RecordKind, id: string) => `search-record-${kind}-${id}`;
+
+export function recordReturnHref(from: unknown, classroom: string, opened?: { kind: RecordKind; id: string }) {
   const fallback = searchHref({ classroom });
   if (typeof from !== "string" || !from.startsWith("/hub?") || from.length > 1200) return fallback;
   const query = new URLSearchParams(from.slice(5));
   if (query.get("tab") === "search") {
     const parsed = parseSearchForm(Object.fromEntries(query));
-    if (parsed.valid) return searchHref(parsed.filters);
+    if (parsed.valid) {
+      const href = searchHref(parsed.filters);
+      return opened ? href + "&" + new URLSearchParams({ focusRecord: searchRecordElementId(opened.kind, opened.id) }) : href;
+    }
   }
   if (query.get("tab") === "today") {
     const selected = query.get("classroom");

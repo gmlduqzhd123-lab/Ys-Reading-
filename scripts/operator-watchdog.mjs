@@ -12,6 +12,7 @@ import {
   githubActionFetcher, githubScheduleStatus, probeGithubDelivery, probeGithubSchedule,
 } from "./lib/delivery-monitor.mjs";
 import { inspectBackupTask } from "./lib/backup-task-inspector.mjs";
+import { recoverDelayedAvailability } from "./lib/availability-recovery.mjs";
 import {
   probeBackupAccess,
   runBackupWatchdog,
@@ -47,6 +48,19 @@ try {
       probeGithubDelivery({ fetcher }), probeGithubSchedule({ fetcher }),
     ]);
     const scheduleStatus = githubScheduleStatus(schedule);
+    const recoveryFile = path.join(directory, "availability-recovery.json");
+    let previousRecovery;
+    try { previousRecovery = JSON.parse(fs.readFileSync(recoveryFile, "utf8")); } catch {}
+    let recovery = previousRecovery;
+    try {
+      recovery = await recoverDelayedAvailability({
+        schedule, delivery, previous: previousRecovery, fetcher,
+        save: value => {
+          fs.writeFileSync(recoveryFile + ".tmp", JSON.stringify(value), { mode: 0o600 });
+          fs.renameSync(recoveryFile + ".tmp", recoveryFile);
+        },
+      });
+    } catch {}
     const lastSuccessAt = delivery.notifiedAt ?? previous?.lastSuccessAt ?? previous?.notifiedAt ?? null;
     let delivered = false;
     try {
@@ -60,12 +74,14 @@ try {
         lastSuccessAt,
         schedule,
         scheduleStatus,
+        recovery: recovery ?? null,
         delivered,
         checkedAt: new Date().toISOString(),
       }),
       { mode: 0o600 },
     );
     result.scheduleStatus = scheduleStatus;
+    if (recovery) result.availabilityRecovery = recovery.phase;
   }
   fs.writeFileSync(
     path.join(directory, "watchdog-status.json"),

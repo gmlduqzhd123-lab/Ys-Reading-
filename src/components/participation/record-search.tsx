@@ -1,12 +1,15 @@
 "use client";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { restoreExportSelection } from "@/app/hub/export-selection-actions";
 import {
   recordDetailHref,
   recordLabels,
   recordStatus,
+  readingRecordStatus,
   searchHref,
+  searchRecordElementId,
   type LearningRecord,
   type RecordKind,
   type SearchFieldErrors,
@@ -16,6 +19,7 @@ import {
 import type { Classroom } from "@/lib/data";
 import { exportSelectionLimit, type ExportKind } from "@/lib/export-selection";
 import { RecordText } from "./record-text";
+import { ReadingRecordDates } from "./reading-record-dates";
 
 type SearchSelection = {
   kind: RecordKind;
@@ -66,6 +70,26 @@ export function RecordSearch({
   const classroom = filters.classroom;
   const selectionKey = `bookforest:search-selection:${owner}:${classroom}`;
   const selectionHeading = useRef<HTMLHeadingElement>(null);
+  const resultsHeading = useRef<HTMLParagraphElement>(null);
+  const focusRecord = useSearchParams().get("focusRecord");
+  const restoredFocus = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!focusRecord) {
+      restoredFocus.current = null;
+      return;
+    }
+    if (!data || restoredFocus.current === focusRecord) return;
+    const frame = requestAnimationFrame(() => {
+      const visible = data.rows.some(row => searchRecordElementId(row.kind, row.id) === focusRecord);
+      const target = (visible ? document.getElementById(focusRecord) : null) ?? resultsHeading.current;
+      if (!target) return;
+      restoredFocus.current = focusRecord;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, focusRecord]);
 
   useEffect(() => {
     let active = true;
@@ -252,7 +276,7 @@ export function RecordSearch({
       )}
       {data && (
         <>
-          <p role="status">
+          <p role="status" ref={resultsHeading} tabIndex={-1}>
             전체 {data.total}건 · {data.page}페이지 · 한 페이지 25건
           </p>
           {(data.rows.length > 0 || selection || restoreState !== "ready") && <section className="panel" aria-labelledby="search-export-heading">
@@ -297,18 +321,21 @@ export function RecordSearch({
             </p>
           )}
           {data.rows.map((r) => (
-            <article className="panel search-record" key={r.kind + r.id}>
+            <article className="panel search-record" key={r.kind + r.id}
+              id={searchRecordElementId(r.kind, r.id)} tabIndex={-1}
+              aria-labelledby={searchRecordElementId(r.kind, r.id) + "-heading"}>
               <small>
-                {recordLabels[r.kind]} · {r.recorded_on} ·{" "}
-                {recordStatus[r.status]} · {r.version}
-                {r.kind === "writing" ? "번째 글" : "번째 저장"}
+                {recordLabels[r.kind]} · {r.kind === "reading"
+                  ? readingRecordStatus(r.status, r.verified === true)
+                  : <>{r.recorded_on} · {recordStatus[r.status]} · {r.version}{r.kind === "writing" ? "번째 글" : "번째 저장"}</>}
               </small>
-              <h3>{r.title || "제목 없는 초안"}</h3>
+              <h3 id={searchRecordElementId(r.kind, r.id) + "-heading"}>{r.title || "제목 없는 초안"}</h3>
               <p>
                 {teacher ? r.student_name + " · " : ""}
                 {classes.find((c) => c.id === r.classroom_id)?.name} ·{" "}
                 {r.activity}
               </p>
+              {r.kind === "reading" && <p className="form-help"><ReadingRecordDates readOn={r.recorded_on} createdAt={r.created_at} /></p>}
               <RecordBody record={r} owner={owner} />
               <label className="hub-check">
                 <input type="checkbox" aria-label={`${r.title || "제목 없는 기록"} 내보내기 선택`}

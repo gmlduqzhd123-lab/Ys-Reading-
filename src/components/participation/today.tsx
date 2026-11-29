@@ -6,6 +6,7 @@ import { recordDetailHref } from "@/lib/classroom-insights";
 import { formatKoreanDate } from "@/lib/rules";
 import type { Classroom } from "@/lib/data";
 import { hubHref, withClassroom } from "@/lib/hub-navigation";
+import { PendingReceipts } from "./pending-receipts";
 const labels: Record<string, string> = {
   revision: "피드백 읽고 고쳐 쓰기",
   draft: "쓰던 글 이어쓰기",
@@ -35,10 +36,12 @@ export function Today({
   state,
   classes,
   classroom,
+  owner,
 }: {
   state: TodayState;
   classes: Classroom[];
   classroom: string;
+  owner: string;
 }) {
   const from = hubHref("today", classroom, { todayPage: state.page });
   const active = classes.some((c) => c.term_state !== "archived"),
@@ -56,6 +59,8 @@ export function Today({
         <h2>오늘은 어떤 생각을 남길까요?</h2>
         <p>한 가지 활동부터 골라 보세요. 진행 중인 학급의 활동만 보여드려요.</p>
       </div>
+      <PendingReceipts key={owner + ":" + classroom} owner={owner} classroom={classroom}
+        classes={classes} tasks={state.tasks} next={next} from={from} />
       {next && (
         <section className="panel today-next" aria-labelledby="today-next-title">
           <div>

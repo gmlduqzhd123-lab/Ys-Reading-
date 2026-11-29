@@ -50,6 +50,7 @@ export function ReviewQueue({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [handled, setHandled] = useState<string[]>([]);
   const [body, setBody] = useState("");
+  const [omittedOnRestore, setOmittedOnRestore] = useState(0);
   const [decision, setDecision] = useState("completed");
   const [notice, setNotice] = useState("");
   const [nextRecord, setNextRecord] = useState<string>();
@@ -72,17 +73,23 @@ export function ReviewQueue({
     enabled: selected.length > 0,
     apply: payload => {
       const ids = Array.isArray(payload.selected) ? payload.selected.filter((id): id is string => typeof id === "string") : [];
-      if ((current && ids.length > 0 && (ids.length !== 1 || ids[0] !== current.id)) ||
-          ids.some(id => !queue.some(row => row.id === id)))
-        throw Error("원래 검토 대상이 이 페이지에서 바뀌었어요. 교사 초안을 파일로 보관하고 학생 기록을 다시 확인해 주세요.");
+      const remaining = ids.filter(id => current ? current.id === id : queue.some(row => row.id === id));
+      const omitted = ids.length - remaining.length;
       if (!current && ids.length) {
         setMode("batch");
         selectRecord(undefined);
       }
-      setSelected(ids);
+      const restored = {
+        selected: remaining,
+        body: typeof payload.body === "string" ? payload.body : "",
+        decision: payload.decision === "revision_requested" ? "revision_requested" : "completed",
+      };
+      setSelected(remaining);
       setRead(new Set());
-      setBody(typeof payload.body === "string" ? payload.body : "");
-      setDecision(payload.decision === "revision_requested" ? "revision_requested" : "completed");
+      setBody(restored.body);
+      setDecision(restored.decision);
+      setOmittedOnRestore(omitted);
+      if (omitted) return restored;
     },
   });
 
@@ -101,6 +108,7 @@ export function ReviewQueue({
     setExpanded(new Set());
     setBody("");
     setDecision("completed");
+    setOmittedOnRestore(0);
   }
 
   function selectRecord(id: string | undefined) {
@@ -171,6 +179,11 @@ export function ReviewQueue({
   );
 
   const isBatch = mode === "batch";
+  const restoreNotice = omittedOnRestore > 0 && (
+    <p className="notice" role="status">
+      현재 목록에서 빠진 {omittedOnRestore}건을 제외했어요. 남은 기록은 읽고 다시 확인해 주세요.
+    </p>
+  );
   const controls = selected.length > 0 && (
     <section className="review-controls" aria-label={isBatch ? "일괄 검토 입력" : "이 기록 검토 입력"}>
       <h3>{isBatch ? `선택한 ${selected.length}건 처리` : "검토 결과 남기기"}</h3>
@@ -256,6 +269,7 @@ export function ReviewQueue({
     <section className="review-queue" data-hub-dirty={draft.unsaved || sending}>
       <h1>학생 기록 확인</h1>
       {result}
+      {restoreNotice}
       {current && <TeacherWorkDraftNotice draft={draft} />}
       {detail}
     </section>
@@ -266,6 +280,15 @@ export function ReviewQueue({
       <h2>학생 기록 확인</h2>
       {result}
       <TeacherWorkDraftNotice draft={draft} />
+      {restoreNotice}
+      {kind === "writing" && isBatch && selected.length === 0 && body && (
+        <div className="notice">
+          <label className="field">복원한 피드백 문구
+            <textarea rows={4} value={body} readOnly />
+          </label>
+          <p>검토할 기록을 고르면 이 문구를 이어서 쓸 수 있어요.</p>
+        </div>
+      )}
       <div className="today-actions">
         <div><strong>{state.totals.writing}</strong><span>새 글·재제출 확인 대기</span></div>
         <div><strong>{state.totals.reading}</strong><span>완독 확인 대기</span></div>

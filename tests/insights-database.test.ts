@@ -87,12 +87,16 @@ describe("Server-side classroom insights, notices and complete record search", (
     await actor(t);
     const page = await rpc("record_search_summary", ["reading", c, null, "함께 배웠어요", null, null, "", 1]);
     expect(page.total).toBe(1);
-    expect(page.rows).toMatchObject([{ id, title: "목록과 원문 분리", classroom_id: c }]);
+    expect(page.rows).toMatchObject([{ id, title: "목록과 원문 분리", classroom_id: c,
+      recorded_on: "2026-01-01", created_at: expect.any(String), verified: false }]);
     expect(page.rows[0]).not.toHaveProperty("body");
     expect(page.rows[0]).not.toHaveProperty("question");
     expect((await search("reading", c)).rows[0].body).toBe("함께 배웠어요");
+    await rpc("hub_command", ["reading_verify", { id }, randomUUID()]);
     await actor(s);
-    expect((await rpc("record_search_summary", ["reading", c])).total).toBe(1);
+    const studentResult = await rpc("record_search_summary", ["reading", c]);
+    expect(studentResult.total).toBe(1);
+    expect(studentResult.rows[0].verified).toBe(true);
     await actor(other);
     await reject("select public.record_search_summary('reading',$1)", [c], "BF_FORBIDDEN");
     await db.exec("set role anon");

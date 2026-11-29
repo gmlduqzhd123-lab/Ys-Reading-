@@ -37,6 +37,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
   const { classroom, assignment, firstLogins } = fixture.navigation;
   const student = firstLogins[info.project.name];
   const mission = "/app/work/" + assignment + "?classroom=" + classroom;
+  const today = "/hub?tab=today&classroom=" + classroom;
   runtimeCheck.phase("open-direct-mission");
   await page.goto(mission);
   await expect(page).toHaveURL(/\/login\?/);
@@ -95,15 +96,22 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
   await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible({ timeout: 15000 });
   expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-reply:/api/submission-receipt").length)).toBe(1);
+  await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
+  await expect(page).toHaveURL(new URL(today, page.url()).href);
+  const pending = page.getByRole("region", { name: "글쓰기 접수 확인", exact: true });
+  await expect(pending.getByRole("heading", { name: "접수 확인이 필요한 글" })).toBeVisible();
   await page.reload();
-  await expect(page.getByText(/1번째 글의 접수를 확인했어요. 제출 시각/)).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText("선생님께 제출됨", { exact: true })).toBeVisible();
+  await expect(pending.getByRole("button", { name: "접수 결과 확인" })).toBeVisible();
+  await loseNextReply(page, "/api/submission-receipt", "GET", 503);
+  await pending.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
+  await expect(pending.getByText(/접수 결과를 읽지 못했어요/)).toBeVisible();
+  await pending.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
+  await expect(pending.getByText(/1번째 글의 접수를 확인했어요/)).toBeVisible();
   expect(await page.evaluate(() => Object.keys(sessionStorage)
     .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
   runtimeCheck.phase("student-today-exact-receipt");
-  await page.goto("/hub?tab=today&classroom=" + classroom);
   await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
-  await page.getByRole("link", { name: "접수 기록 보기", exact: true }).click();
+  await pending.getByRole("link", { name: "확인한 제출 보기", exact: true }).click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(page.getByText(text, { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
@@ -157,6 +165,7 @@ test("filters the teacher queue and saves selected search records across pages",
   await expect(checked).toHaveCount(0);
   await page.getByRole("link", { name: "검색 결과로 돌아가기", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "검색어", exact: true })).toHaveValue(hiddenBody);
+  await expect(older).toBeFocused();
   expect(new URL(page.url()).searchParams.get("classroom")).toBe(classroom);
   await cards.filter({ has: page.getByRole("heading", { name: filterRecord.title, exact: true }) })
     .getByRole("link", { name: /이 제출판·피드백 열기/ }).click();
@@ -190,6 +199,15 @@ test("filters the teacher queue and saves selected search records across pages",
   const second = cards.first();
   const secondTitle = await second.getByRole("heading", { level: 3 }).innerText();
   expect(secondTitle).not.toBe(firstTitle);
+  const readingCard = page.getByRole("article", { name: secondTitle, exact: true });
+  await expect(readingCard.getByText(/읽은 날 2023년 3월 1일.*기록한 날 2023년 3월 2일/)).toBeVisible();
+  await readingCard.getByRole("link", { name: /이 기록 열기/ }).click();
+  await expect(page.getByRole("heading", { name: secondTitle, exact: true })).toBeVisible();
+  await expect(page.getByText(/읽은 날 2023년 3월 1일.*기록한 날 2023년 3월 2일/)).toBeVisible();
+  await expect(page.getByText("독서 기록 · 읽는 중", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "검색 결과로 돌아가기", exact: true }).click();
+  await expect(page).toHaveURL(/page=2.*focusRecord=/);
+  await expect(readingCard).toBeFocused();
   await second.getByRole("checkbox", { name: secondTitle + " 내보내기 선택", exact: true }).check();
   await expect(page.getByText("선택한 검색 기록 2건", { exact: true })).toBeVisible();
 

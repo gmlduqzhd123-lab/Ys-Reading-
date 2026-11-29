@@ -305,7 +305,7 @@ export function LearningHub({
           ) : (
             <>
               {tab === "today" && studentToday && (
-                <Today state={studentToday} classes={data.classes} classroom={data.selectedClassroom ?? ""} />
+                <Today owner={data.profile.id} state={studentToday} classes={data.classes} classroom={data.selectedClassroom ?? ""} />
               )}
               {tab === "today" && quickReading}
               {teacher && ["today", "overview"].includes(tab) && overview && (

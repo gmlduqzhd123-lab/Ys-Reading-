@@ -34,6 +34,7 @@ export const deliveryLabels = {
 };
 const repo = "gmlduqzhd123-lab/Ys-Reading-";
 const availabilityRuns = "/actions/workflows/availability.yml/runs";
+export const availabilityWorkflowUrl = "https://api.github.com/repos/" + repo + "/actions/workflows/availability.yml";
 
 async function getGithubData(path, fetcher) {
   const r = await fetcher("https://api.github.com/repos/" + repo + path, {

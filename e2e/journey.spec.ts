@@ -108,6 +108,20 @@ test("feedback stays with its submission and the previous batch draft still open
     p_action: "get", p_scope: "review", p_context: { classroom, kind: "writing", record: first.id },
   });
   expect(pending.data?.payload?.body).toBe("CI 첫 글에 쓴 피드백");
+  await page.goto(review);
+  await restore.click();
+  await expect(page.getByText(/현재 목록에서 빠진 1건을 제외했어요/)).toBeVisible();
+  await expect(feedback).toHaveValue("CI 기존 일괄 검토 초안");
+  await expect(page.getByRole("heading", { name: "선택한 1건 처리", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeDisabled();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "저장한 교사 초안 원본 파일로 보관", exact: true }).click();
+  const original = JSON.parse(fs.readFileSync((await (await downloading).path())!, "utf8"));
+  expect(original.payload).toMatchObject({ selected: [first.id, second.id], body: "CI 기존 일괄 검토 초안" });
+  const recovered = page.locator("article.review-card").filter({ hasText: first.title });
+  await recovered.locator("summary").click();
+  await recovered.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true }).check();
+  await expect(page.getByRole("button", { name: "선택한 최신 글 검토 완료", exact: true })).toBeEnabled();
   checkBrowser();
 });
 

@@ -60,6 +60,79 @@ started:=clock_timestamp();r:=public.teacher_overview('${f.classroom}',1);insert
 started:=clock_timestamp();r:=public.classroom_workshop_query('${f.classroom}','evidence',1,jsonb_build_object('student','${f.mobile.id}','status','reading'));insert into scale_metrics values('workshop_evidence_all',round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'items'));if(r->>'total')::integer<30000 or jsonb_array_length(r->'items')<>30 then raise exception 'WORKSHOP_PAGING_MISMATCH';end if;
 started:=clock_timestamp();r:=public.classroom_workshop_query('${f.classroom}','evidence',1,jsonb_build_object('student','${f.mobile.id}','q','CI-SCALE-29999'));insert into scale_metrics values('workshop_evidence_selective',round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'items'));if(r->>'total')::integer<>1 then raise exception 'WORKSHOP_SEARCH_MISMATCH';end if;
 end $$;reset role;select jsonb_build_object('engine','isolated-native-PostgreSQL','syntheticRecords',31500,'metrics',(select jsonb_agg(to_jsonb(x)) from scale_metrics x));rollback;`;
+const writingSql = `
+begin;
+set local statement_timeout='45s';
+create temp table scale_writing_classes as
+select scope,gen_random_uuid() id,
+  case when scope=3 then '${f.accounts[0].id}'::uuid else '${f.accounts[1].id}'::uuid end owner
+from generate_series(1,3) scope;
+create temp table scale_writing_assignments as
+select c.scope,c.id classroom,item,gen_random_uuid() id
+from scale_writing_classes c cross join generate_series(1,100) item;
+insert into public.classrooms(id,name,teacher_id)
+select id,'CI 대량 글쓰기 학급 '||scope,owner from scale_writing_classes;
+insert into public.enrollments(classroom_id,student_id)
+select id,'${f.mobile.id}' from scale_writing_classes;
+insert into public.assignments(id,classroom_id,mission_id,mission_snapshot)
+select a.id,a.classroom,m.mission_id,jsonb_build_object('title','CI 대량 재제출 미션')
+from scale_writing_assignments a cross join public.assignments m where m.id='${f.assignment}';
+insert into public.submissions(assignment_id,student_id,title,body,version,status,request_id,created_at)
+select a.id,'${f.mobile.id}',
+  'CI-WRITING-'||a.scope||'-'||a.item||'-'||v||'-END',
+  repeat('재제출 검색과 확인함을 검증하는 합성 본문입니다. ',60),v,
+  case when v=100 and a.item%2=0 then 'completed' else 'submitted' end,
+  gen_random_uuid(),'2025-01-01'::timestamptz+(a.item*101+v)*interval '1 minute'
+from scale_writing_assignments a cross join generate_series(1,100) v;
+analyze public.submissions;
+create temp table scale_writing_metrics(scenario text,ms numeric,total integer,returned integer);
+grant select on scale_writing_classes to authenticated;
+grant all on scale_writing_metrics to authenticated;
+set local role authenticated;
+do $writing$
+declare started timestamptz; r jsonb; own_class uuid; forbidden_class uuid;
+begin
+  perform set_config('request.jwt.claim.sub','${f.accounts[1].id}',true);
+  perform set_config('request.jwt.claims',${quote(JSON.stringify(claims))},true);
+  select id into own_class from scale_writing_classes where scope=2;
+  select id into forbidden_class from scale_writing_classes where scope=3;
+
+  started:=clock_timestamp();
+  r:=public.record_search_summary('writing',null,null,'CI-WRITING-',null,null,'',1);
+  insert into scale_writing_metrics values('writing_search_all_classes',
+    round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'));
+  if (r->>'total')::integer<>20000 or jsonb_array_length(r->'rows')<>25 or
+    exists(select 1 from jsonb_array_elements(r->'rows') x where x?'body' or (x->>'classroom_id')::uuid=forbidden_class)
+    then raise exception 'SCALE_WRITING_SCOPE_MISMATCH'; end if;
+
+  started:=clock_timestamp();
+  r:=public.record_search_summary('writing',own_class,null,'CI-WRITING-2-17-9-END',null,null,'',1);
+  insert into scale_writing_metrics values('writing_search_exact_history',
+    round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'));
+  if (r->>'total')::integer<>1 or (r#>>'{rows,0,version}')::integer<>9 or
+    (r#>>'{rows,0,classroom_id}')::uuid<>own_class then raise exception 'SCALE_WRITING_HISTORY_MISMATCH'; end if;
+  r:=public.record_search_summary('writing',null,null,'CI-WRITING-3-17-9-END',null,null,'',1);
+  if (r->>'total')::integer<>0 then raise exception 'SCALE_WRITING_FOREIGN_RESULT'; end if;
+  begin
+    perform public.record_search_summary('writing',forbidden_class,null,'CI-WRITING-',null,null,'',1);
+    raise exception 'SCALE_WRITING_FOREIGN_CLASS_ALLOWED';
+  exception when raise_exception then
+    if sqlerrm<>'BF_FORBIDDEN' then raise; end if;
+  end;
+
+  started:=clock_timestamp();
+  r:=public.review_queue_filtered(null,'writing',2,'','CI 대량 재제출 미션',0,'revision',false);
+  insert into scale_writing_metrics values('writing_review_latest',
+    round(extract(epoch from(clock_timestamp()-started))*1000),(r->>'total')::integer,jsonb_array_length(r->'rows'));
+  if (r->>'total')::integer<>100 or jsonb_array_length(r->'rows')<>20 or
+    exists(select 1 from jsonb_array_elements(r->'rows') x where
+      (x->>'version')::integer<>100 or (x->>'classroom_id')::uuid=forbidden_class or x?'body')
+    then raise exception 'SCALE_WRITING_LATEST_MISMATCH'; end if;
+end $writing$;
+reset role;
+select jsonb_build_object('syntheticSubmissions',30000,'fixtureClassrooms',3,
+  'metrics',(select jsonb_agg(to_jsonb(x)) from scale_writing_metrics x));
+rollback;`;
 let output: string;
 try {
   output = execFileSync(
@@ -78,7 +151,7 @@ try {
       "-Atq",
     ],
     {
-      input: sql,
+      input: sql + "\n" + writingSql,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 120000,
@@ -92,7 +165,7 @@ try {
   )?.[0];
   throw Error(code ?? "RECORD_SCALE_SQL_FAILED");
 }
-const result = JSON.parse(output.trim());
-if (result.metrics.some((m: { ms: number }) => m.ms > 10000))
+const [reading, writing] = output.trim().split("\n").map(line => JSON.parse(line));
+if ([...reading.metrics, ...writing.metrics].some((m: { ms: number }) => m.ms > 10000))
   throw Error("SCALE_LATENCY_BUDGET_EXCEEDED");
-console.log(JSON.stringify(result));
+console.log(JSON.stringify({ ...reading, writing }));

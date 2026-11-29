@@ -23,7 +23,7 @@ import { saveDraft, type ActionResult } from "@/app/actions";
 import { VersionComparison } from "@/components/writing-diff";
 import { MissionChoicePicker } from "@/components/participation/mission-choice";
 import { initialWritingState } from "@/lib/writing-state";
-import { readPendingSubmission, submissionRecoveryKey, type PendingSubmission } from "@/lib/submission-recovery";
+import { fetchSubmissionReceipt, readPendingSubmission, submissionRecoveryKey, type PendingSubmission } from "@/lib/submission-recovery";
 import { DraftRecovery } from "@/components/recovery/draft-recovery";
 import type { Assignment, DashboardData, Submission } from "@/lib/data";
 import {
@@ -161,15 +161,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
     if (submittingRef.current) return;
     setReceiptCheck("checking");
     try {
-      const query = new URLSearchParams({ assignment: assignment.id, request: marker.requestId });
-      const timeout = AbortSignal.timeout(12000);
-      const response = await fetch("/api/submission-receipt?" + query, {
-        cache: "no-store",
-        headers: { "x-bookforest-actor": data.profile.id },
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      if (!response.ok) throw Error("RECEIPT_UNAVAILABLE");
-      const { receipt } = await response.json() as { receipt: Pick<Submission, "id" | "version" | "created_at"> | null };
+      const receipt = await fetchSubmissionReceipt(data.profile.id, assignment.id, marker.requestId, signal);
       if (!mountedRef.current || signal?.aborted) return;
       setFormError(null);
       if (!receipt) {
@@ -565,7 +557,7 @@ function AssignmentEditor({ data, assignment, choiceKey }: WorkEditorProps) {
         const id = pending?.revision === revisionRef.current ? pending.requestId : crypto.randomUUID();
         requestRef.current = { payload, id };
       }
-      storePending({ requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now() });
+      storePending({ requestId: requestRef.current.id, revision: revisionRef.current, savedAt: Date.now(), classroomId: assignment.classroom_id });
       const response = await fetch("/api/submission-receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-bookforest-actor": data.profile.id },

@@ -10,6 +10,8 @@ import { ReadingEditor } from "./reading-editor";
 import { SaveStatus } from "@/components/save-status";
 import { hubHref, withClassroom } from "@/lib/hub-navigation";
 import { RecordBookSearch } from "./record-book-search";
+import { readingRecordStatus } from "@/lib/classroom-insights";
+import { ReadingRecordDates } from "@/components/participation/reading-record-dates";
 
 export function LinkedReadingRecord({ data, id, initiallyEditing }: {
   data: HubData;
@@ -32,7 +34,10 @@ export function LinkedReadingRecord({ data, id, initiallyEditing }: {
       <h2 id="linked-reading-title">{record?.book.title ?? "독서 기록을 확인해 주세요"}</h2>
       {record ? (
         <>
-          <p className="form-help">{[classroom?.name, record.read_on, record.book.author].filter(Boolean).join(" · ")}</p>
+          <p className="form-help">
+            {[classroom?.name, record.book.author, readingRecordStatus(record.status, !!record.verified_at)].filter(Boolean).join(" · ")}
+          </p>
+          <p className="form-help"><ReadingRecordDates readOn={record.read_on} createdAt={record.created_at} /></p>
           {saved && <p role="status"><SaveStatus kind="reading" /> 같은 기록에 반영했어요.</p>}
           {showEditor ? (
             <div>
@@ -98,7 +103,7 @@ export function Bookshelf({ data }: { data: HubData }) {
         {data.logs.length > 0 ? <div className="paper-book-grid">
           {data.logs.slice(0, 3).map((l, i) => <a key={l.id} href={`#reading-${l.id}`} className="paper-book-link">
             <PaperBook key={l.book.thumbnail} title={l.book.title} author={l.book.author} thumbnail={l.book.thumbnail} tone={i} />
-            <h3>{l.book.title}</h3><p>{l.book.author || "저자 미입력"}</p><span className={`status-pill ${l.verified_at ? "completed" : ""}`}>{l.verified_at ? "확인 완료" : l.status === "completed" ? "완독 · 확인 대기" : "읽는 중"}</span>
+            <h3>{l.book.title}</h3><p>{l.book.author || "저자 미입력"}</p><span className={`status-pill ${l.verified_at ? "completed" : ""}`}>{readingRecordStatus(l.status, !!l.verified_at)}</span>
           </a>)}
         </div> : <div className="paper-empty-shelf"><span aria-hidden="true"><Plus size={28} strokeWidth={1} /></span><h3>한 권에서 시작하는 나의 이야기</h3><p>{teacher ? "학생이 기록을 남기면 이곳에 우리 교실의 책장이 채워집니다." : "읽은 책과 떠오른 생각을 남겨 보세요. 나만의 책장이 천천히 채워집니다."}</p></div>}
         {!teacher && <button className="paper-new-record" onClick={compose}><Plus size={18} />새 독서 기록 남기기 <ArrowDownRight size={16} /></button>}
@@ -168,15 +173,12 @@ export function Bookshelf({ data }: { data: HubData }) {
               <div className="hub-row">
                 <h3>{l.book.title}</h3>
                 <span className="status-pill">
-                  {l.verified_at
-                    ? "선생님 확인 완료"
-                    : l.status === "completed"
-                      ? "완독 · 확인 대기"
-                      : "읽는 중"}
+                  {readingRecordStatus(l.status, !!l.verified_at)}
                 </span>
               </div>
               <small>
-                {l.book.author} · {l.read_on}
+                {l.book.author && l.book.author + " · "}
+                <ReadingRecordDates readOn={l.read_on} createdAt={l.created_at} />
                 {teacher
                   ? ` · ${data.students.find((p) => p.id === l.student_id)?.display_name ?? "학생"}`
                   : ""}

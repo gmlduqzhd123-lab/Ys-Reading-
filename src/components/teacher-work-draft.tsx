@@ -23,7 +23,7 @@ export function useTeacherWorkDraft({
   scope: WorkScope;
   context: WorkPayload;
   payload: WorkPayload;
-  apply: (p: WorkPayload) => void;
+  apply: (p: WorkPayload) => WorkPayload | void;
   enabled?: boolean;
   previousContext?: WorkPayload;
 }) {
@@ -32,6 +32,7 @@ export function useTeacherWorkDraft({
     ref = useRef({ context, payload, apply });
   ref.current = { context, payload, apply };
   const [candidate, setCandidate] = useState<WorkPayload | null>(null),
+    [restoredSource, setRestoredSource] = useState<{ payload: WorkPayload; context: WorkPayload } | null>(null),
     [message, setMessage] = useState(""),
     [ready, setReady] = useState(false),
     [blocked, setBlocked] = useState(false),
@@ -67,6 +68,7 @@ export function useTeacherWorkDraft({
         active.current = false;
         generation.current++;
         setCandidate(null);
+        setRestoredSource(null);
         try {
           ref.current.apply({});
         } catch {}
@@ -90,6 +92,7 @@ export function useTeacherWorkDraft({
       failures.current = 0;
       stored.current = false;
       setCandidate(null);
+      setRestoredSource(null);
       setMessage("");
       setConflict(false);
       setPaused(false);
@@ -308,8 +311,9 @@ export function useTeacherWorkDraft({
   function restore() {
     if (!candidate || blocked) return;
     try {
-      ref.current.apply(candidate);
-      saved.current = draftKey(candidate);
+      const applied = ref.current.apply(candidate);
+      setRestoredSource(applied ? { payload: candidate, context: ref.current.context } : null);
+      saved.current = draftKey(applied ?? candidate);
       setCandidate(null);
       setConflict(false);
       setPaused(false);
@@ -332,7 +336,8 @@ export function useTeacherWorkDraft({
         setMessage("이 묶음에 이전 방식으로 보관한 초안이 없어요.");
         return;
       }
-      ref.current.apply(result.payload);
+      const applied = ref.current.apply(result.payload);
+      setRestoredSource(applied ? { payload: result.payload, context: previousContext } : null);
       saved.current = "";
       setTick(x => x + 1);
       setMessage("기존 초안을 현재 조건에 불러왔어요. 대상 학생과 내용을 확인해 주세요.");
@@ -364,7 +369,7 @@ export function useTeacherWorkDraft({
     failures.current = 0;
     setTick((x) => x + 1);
   }
-  function file() {
+  function downloadDraft(source: { payload: WorkPayload; context: WorkPayload }) {
     const href = URL.createObjectURL(
         new Blob(
           [
@@ -374,8 +379,8 @@ export function useTeacherWorkDraft({
                 version: 1,
                 owner,
                 scope,
-                context: ref.current.context,
-                payload: ref.current.payload,
+                context: source.context,
+                payload: source.payload,
               },
               null,
               2,
@@ -390,6 +395,11 @@ export function useTeacherWorkDraft({
     a.click();
     setTimeout(() => URL.revokeObjectURL(href), 10000);
   }
+  function file() {
+    if (!blocked) downloadDraft(ref.current);
+  }
+  const source = candidate ? { payload: candidate, context } : restoredSource;
+  const fileSaved = !blocked && source ? () => downloadDraft(source) : undefined;
   async function importFile(file: File) {
     try {
       if (file.size > 30000) throw Error("파일이 너무 커요.");
@@ -407,7 +417,8 @@ export function useTeacherWorkDraft({
         )
       )
         return;
-      ref.current.apply(p);
+      const applied = ref.current.apply(p);
+      setRestoredSource(applied ? { payload: p, context: ref.current.context } : null);
       setCandidate(null);
       setConflict(false);
       setPaused(false);
@@ -449,7 +460,8 @@ export function useTeacherWorkDraft({
         }),
         { owner, scope, context: ref.current.context },
       );
-      ref.current.apply(checked);
+      const applied = ref.current.apply(checked);
+      setRestoredSource(applied ? { payload: checked, context: ref.current.context } : null);
       setCandidate(null);
       setConflict(false);
       setPaused(false);
@@ -472,6 +484,7 @@ export function useTeacherWorkDraft({
     readingPrevious,
     clear,
     file,
+    fileSaved,
     retry,
     keepMine,
     importFile,
@@ -496,7 +509,7 @@ export function TeacherWorkDraftNotice({
             : draft.conflict
               ? draft.message || "다른 화면의 초안과 현재 입력을 비교하세요."
               : draft.candidate
-                ? "이 화면에 임시 보관한 교사 작성 내용이 있어요."
+                ? draft.message || "이 화면에 임시 보관한 교사 작성 내용이 있어요."
                 : draft.message ||
                   "교사 입력은 본인만 볼 수 있도록 7일간 임시 보관합니다."}
       </p>
@@ -564,6 +577,11 @@ export function TeacherWorkDraftNotice({
       >
         교사 입력 파일로 보관
       </button>
+      {draft.fileSaved && (
+        <button type="button" className="button button-outline" onClick={draft.fileSaved}>
+          저장한 교사 초안 원본 파일로 보관
+        </button>
+      )}
       <label className="field">
         교사 초안 파일 불러오기
         <input
