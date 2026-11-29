@@ -99,8 +99,8 @@ test("filters the teacher queue and saves selected search records across pages",
   await page.getByText("검토 목록 필터", { exact: true }).click();
   await page.getByLabel("학생 이름", { exact: true }).fill(filterRecord.student);
   await page.getByLabel("미션 제목", { exact: true }).fill(filterRecord.mission);
-  await page.getByLabel("검토 대기 기간", { exact: true }).selectOption("7");
-  await page.getByLabel("제출 구분", { exact: true }).selectOption("revision");
+  await page.getByRole("combobox", { name: "검토 대기 기간", exact: true }).selectOption("7");
+  await page.getByRole("combobox", { name: "제출 구분", exact: true }).selectOption("revision");
   await page.getByRole("button", { name: "검토 목록 좁히기", exact: true }).click();
   await expect(page).toHaveURL(/reviewVersion=revision/);
   await expect(list.getByRole("button", { name: new RegExp(filterRecord.title) })).toBeVisible();
