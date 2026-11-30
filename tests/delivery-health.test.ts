@@ -84,16 +84,18 @@ it("replaces a recent but delayed PC report with the new verified GitHub success
   expect(Date.parse(result.lastSuccessAt!)).toBeGreaterThan(Date.parse(older));
 });
 it("independently reads fixed public GitHub metadata when the PC is off", async () => {
+  const report = new Date(Date.now() - 46 * 60000).toISOString();
   const fetcher = vi.fn(async (url: string) =>
     url.includes("/rpc/")
       ? Response.json({
           configured: true,
-          observedAt: new Date(Date.now() - 46 * 60000).toISOString(),
+          observedAt: report,
         })
       : githubResponse(url),
   );
   vi.stubGlobal("fetch", fetcher);
   expect(await deliveryHealth()).toMatchObject({
+    operatorPc: { status: "delayed", lastReportedAt: report },
     source: "server-github",
     healthy: true,
     code: "OK",

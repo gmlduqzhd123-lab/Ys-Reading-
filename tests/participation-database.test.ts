@@ -740,6 +740,34 @@ describe("Classroom participation: authorization, choices, cooperation and econo
     );
     expect(JSON.stringify(rows.rows)).not.toContain("이 문장");
   });
+  it("returns only an authenticated teacher's own committed review receipt", async () => {
+    await actor(s);
+    const submission = await one(
+      "select * from public.submit_work($1,'접수 확인','검토 접수 결과를 확인하는 합성 글입니다.',$2)",
+      [assignment, randomUUID()],
+    );
+    await actor(t);
+    const request = randomUUID();
+    const lookup = (id: string) => one("select public.teacher_review_receipt($1) receipt", [id]);
+    expect((await lookup(request)).receipt).toBeNull();
+    await part("review_batch", {
+      items: [{ id: submission.id, kind: "writing", read: true }],
+      body: "오래 보관할 필요가 없는 합성 피드백입니다.",
+      decision: "completed",
+    }, request);
+    expect((await lookup(request)).receipt).toEqual({ reviewed: 1, recordedAt: expect.any(String) });
+    const unrelated = randomUUID();
+    await part("preset_save", { title: "문구", body: "피드백 입력을 확인해요." }, unrelated);
+    expect((await lookup(unrelated)).receipt).toBeNull();
+    await actor(t2);
+    expect((await lookup(request)).receipt).toBeNull();
+    await actor(s);
+    await db.exec("savepoint forbidden_receipt");
+    await expect(lookup(request)).rejects.toThrow("BF_FORBIDDEN");
+    await db.exec("rollback to savepoint forbidden_receipt");
+    await db.exec("reset role");
+    expect((await one("select has_function_privilege('anon','public.teacher_review_receipt(uuid)','EXECUTE') ok")).ok).toBe(false);
+  });
   it("exposes read access through RLS and revokes direct writes and anonymous RPC calls", async () => {
     await db.exec("reset role");
     expect(

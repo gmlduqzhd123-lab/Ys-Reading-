@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { z } from "zod";
 import { recordDetailHref } from "@/lib/classroom-insights";
 import type { Classroom } from "@/lib/data";
@@ -10,13 +10,13 @@ import { withClassroom } from "@/lib/hub-navigation";
 import type { TodayTask } from "@/lib/learning-queues";
 import { formatKoreanDate } from "@/lib/rules";
 import { PersonalDraftAccess } from "@/components/personal-draft";
-import { getPersonalDraftVault, personalDraftEvent } from "@/lib/personal-draft-vault";
+import { isPersonalReceiptStorageKey, personalDraftEvent } from "@/lib/personal-draft-vault";
 import { readPersonalSubmissionChecks, savePersonalSubmissionCheck, type PersonalSubmissionCheck } from "@/lib/personal-submission-receipts";
 import {
-  fetchSubmissionReceipt, readPendingSubmission, submissionRecoveryKey, type PendingSubmission,
+  announceSubmissionReceipt, fetchSubmissionReceipt, readPendingSubmission, submissionRecoveryKey, watchSubmissionReceipts, type PendingSubmission,
 } from "@/lib/submission-recovery";
 
-type Item = { assignment: string; classroom?: string; title: string; marker: PendingSubmission };
+type Item = { assignment: string; classroom?: string; title: string; marker: PendingSubmission; onDevice?: boolean };
 
 export function PendingReceipts({ owner, classroom, classes, tasks, next, from }: {
   owner: string;
@@ -29,6 +29,7 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
   const router = useRouter();
   const [items, setItems] = useState<Item[]>([]);
   const [personal, setPersonal] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [notice, setNotice] = useState<{ message: string; href?: string }>();
   const request = useRef<AbortController | null>(null);
@@ -51,32 +52,50 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
         });
       } catch {}
       try {
-        const vault = getPersonalDraftVault();
-        setPersonal(vault.configured(owner));
-        device = await readPersonalSubmissionChecks(owner);
+        const saved = await readPersonalSubmissionChecks(owner);
+        if (current !== generation) return;
+        setPersonal(saved.configured);
+        setLocked(saved.locked);
+        device = saved.checks;
       } catch {}
       if (current !== generation) return;
       const unique = new Map([...device, ...tab].sort((a, b) => a.marker.savedAt - b.marker.savedAt)
         .map(item => [item.assignment, item]));
+      const savedRequests = new Set(device.map(item => item.marker.requestId));
       const found = [...unique.values()].flatMap(({ assignment, marker }) => {
         const task = visible.get(assignment);
         const scope = task?.classroom_id ?? marker.classroomId;
         if (scope && !permitted.has(scope) || classroom && classroom !== scope) return [];
         const title = task?.mission_snapshot.title || (scope ? permitted.get(scope) + " 글쓰기" : "이전에 시도한 글쓰기");
-        return [{ assignment, classroom: scope, title, marker }];
+        return [{ assignment, classroom: scope, title, marker, onDevice: savedRequests.has(marker.requestId) }];
       });
       setItems(found.sort((a, b) => b.marker.savedAt - a.marker.savedAt));
     }
     const update = () => void refresh();
+    const storage = (event: StorageEvent) => {
+      if (isPersonalReceiptStorageKey(owner, event.key)) update();
+    };
     update();
     window.addEventListener(personalDraftEvent, update);
+    window.addEventListener("storage", storage);
     return () => {
       generation++;
       window.removeEventListener(personalDraftEvent, update);
+      window.removeEventListener("storage", storage);
     };
   }, [owner, classroom, classes, tasks, next]);
 
-  async function check(item: Item) {
+  const onReceipt = useEffectEvent((signal: { assignment: string; requestId: string; classroom?: string }) => {
+    const item = items.find(candidate => candidate.assignment === signal.assignment && candidate.marker.requestId === signal.requestId);
+    if (item) {
+      void check(item, false);
+    } else if (!classroom || classroom === signal.classroom) {
+      router.refresh();
+    }
+  });
+  useEffect(() => watchSubmissionReceipts(owner, onReceipt), [owner]);
+
+  async function check(item: Item, announce = true) {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
@@ -86,7 +105,7 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
       const receipt = await fetchSubmissionReceipt(owner, item.assignment, item.marker.requestId, controller.signal);
       if (controller.signal.aborted) return;
       if (!receipt) {
-        setNotice({ message: "아직 이 요청의 접수 기록을 찾지 못했어요. 잠시 뒤 다시 확인하거나 미션을 열어 주세요." });
+        if (announce) setNotice({ message: "아직 이 요청의 접수 기록을 찾지 못했어요. 잠시 뒤 다시 확인하거나 미션을 열어 주세요." });
         return;
       }
       try {
@@ -95,6 +114,7 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
           sessionStorage.removeItem(key);
       } catch {}
       await savePersonalSubmissionCheck(owner, item.assignment, null, item.marker.requestId).catch(() => {});
+      if (announce) announceSubmissionReceipt(owner, item.assignment, item.marker);
       if (controller.signal.aborted) return;
       setItems(items => items.filter(old => old.assignment !== item.assignment || old.marker.requestId !== item.marker.requestId));
       setNotice({
@@ -105,7 +125,7 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
       });
       router.refresh();
     } catch {
-      if (!controller.signal.aborted)
+      if (announce && !controller.signal.aborted)
         setNotice({ message: "접수 결과를 읽지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요." });
     } finally {
       request.current = null;
@@ -117,11 +137,14 @@ export function PendingReceipts({ owner, classroom, classes, tasks, next, from }
   return <section className="panel" aria-label="글쓰기 접수 확인">
     {items.length > 0 && <h2>접수 확인이 필요한 글</h2>}
     {personal && <>
-      <p>개인 기기에서 확인하지 못한 제출이 있다면 보관 암호로 다시 열 수 있어요.</p>
+      <p>{locked ? "개인 기기 보관함이 잠겨 있어요. 보관한 접수 확인 정보를 보려면 암호로 열어 주세요."
+        : "이 기기에 보관한 제출의 접수 결과를 여기에서 확인할 수 있어요."}</p>
       <PersonalDraftAccess owner={owner} />
     </>}
     {items.map(item => <article className="today-task" key={item.assignment}>
-      <p>{item.title}</p>
+      <div><p>{item.title}</p>
+        <p className="form-help">{item.onDevice ? "개인 기기 보관함에 암호화해 저장했어요." : "이 탭에 접수 확인 정보가 있어요."}</p>
+      </div>
       <div className="button-row">
         <button type="button" className="button button-primary" disabled={!!busy} onClick={() => void check(item)}>
           {busy === item.assignment ? "접수 확인 중…" : "접수 결과 확인"}

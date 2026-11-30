@@ -2,7 +2,7 @@ import "server-only";
 import { requireProfile } from "./auth";
 import { createClient } from "./supabase/server";
 import { z } from "zod";
-import { reviewFilters, type RecentReceipt, type TodayState, type TodayTask, type ReviewState } from "./learning-queues";
+import { reviewFilters, type RecentReceipt, type TodayMissions, type TodayState, type TodayTask, type ReviewState } from "./learning-queues";
 import type { Assignment, Classroom, DashboardData, Draft, Submission } from "./data";
 
 const priority: Record<string, number> = { revision: 0, draft: 1, new: 2, waiting: 3, completed: 4 };
@@ -33,6 +33,7 @@ async function nextClassTask(client: Awaited<ReturnType<typeof createClient>>, c
   const batchSize = 200;
   let cursor: string | undefined;
   let next: RankedTask | null = null;
+  const signal = AbortSignal.timeout(8000);
   for (;;) {
     let query = client.from("assignments")
       .select("id,classroom_id,due_at,created_at,title:mission_snapshot->>title,drafts(title,body,updated_at),submissions(id,status,created_at,version)")
@@ -44,7 +45,7 @@ async function nextClassTask(client: Awaited<ReturnType<typeof createClient>>, c
       .limit(1, { referencedTable: "submissions" })
       .limit(batchSize);
     if (cursor) query = query.gt("id", cursor);
-    const { data, error } = await query;
+    const { data, error } = await query.abortSignal(signal);
     if (error) throw Error("이 학급의 우선 미션을 확인하지 못했어요. 연결을 확인해 주세요.");
     const rows = data as (TaskRow & { title: string; drafts: TaskDraft[]; submissions: TaskSubmission[] })[];
     for (const row of rows) {
@@ -56,12 +57,13 @@ async function nextClassTask(client: Awaited<ReturnType<typeof createClient>>, c
   }
 }
 
-async function withFeedbackDates(client: Awaited<ReturnType<typeof createClient>>, state: TodayState): Promise<TodayState> {
+async function withFeedbackDates(client: Awaited<ReturnType<typeof createClient>>, state: TodayMissions): Promise<TodayMissions> {
   const visible = state.nextTask ? [...state.tasks, state.nextTask] : state.tasks;
   const reviewed = [...new Set(visible.flatMap(task =>
     task.receipt && task.receipt.status !== "submitted" ? [task.receipt.id] : []))];
   if (!reviewed.length) return state;
-  const { data, error } = await client.from("feedback").select("submission_id,created_at").in("submission_id", reviewed);
+  const { data, error } = await client.from("feedback").select("submission_id,created_at").in("submission_id", reviewed)
+    .abortSignal(AbortSignal.timeout(3000));
   // Keep the verified receipt visible even when the optional feedback lookup is unavailable.
   if (error) return state;
   const dates = new Map(data.map(row => [row.submission_id, row.created_at]));
@@ -70,7 +72,7 @@ async function withFeedbackDates(client: Awaited<ReturnType<typeof createClient>
   return { ...state, tasks: state.tasks.map(attach), nextTask: state.nextTask ? attach(state.nextTask) : state.nextTask };
 }
 
-async function recentReceipts(client: Awaited<ReturnType<typeof createClient>>, student: string, classroom?: string) {
+export async function loadRecentReceipts(client: Awaited<ReturnType<typeof createClient>>, student: string, classroom?: string) {
   try {
     const query = client.from("submissions")
       .select("id,version,created_at,status,assignments!inner(classroom_id,title:mission_snapshot->>title)")
@@ -79,45 +81,58 @@ async function recentReceipts(client: Awaited<ReturnType<typeof createClient>>, 
       .order("id", { ascending: false })
       .limit(5);
     if (classroom) query.eq("assignments.classroom_id", classroom);
-    const result = await query;
+    const result = await query.abortSignal(AbortSignal.timeout(8000));
     return result.error ? null : result.data as unknown as RecentReceipt[];
   } catch {
     return null;
   }
 }
 
-export async function loadStudentToday(page = 1, classroom?: Classroom): Promise<TodayState | null> {
-  const p = await requireProfile();
-  if (p.role !== "student" || p.consent_status !== "verified") return null;
+export async function loadStudentMissions(
+  c: Awaited<ReturnType<typeof createClient>>,
+  student: string,
+  page: number,
+  classroom?: Pick<Classroom, "id" | "term_state">,
+): Promise<TodayMissions> {
   const currentPage = Math.max(1, Math.min(100000, Math.trunc(page) || 1));
-  const c = await createClient();
-  const recent = currentPage === 1 ? recentReceipts(c, p.id, classroom?.id) : undefined;
-  if (classroom) {
-    const base = { asOf: new Date().toISOString(), page: currentPage, pageSize: 30, pendingClasses: 0 };
-    if (classroom.term_state === "archived") return { ...base, total: 0, tasks: [], recentReceipts: await recent };
-    const [{ data, error }, nextTask] = await Promise.all([
-      c.rpc("workspace_page", { p_view: "missions", p_classroom: classroom.id, p_page: currentPage }),
-      currentPage === 1 ? nextClassTask(c, classroom.id, p.id) : Promise.resolve(null),
-    ]);
-    if (error || !data) throw Error("이 학급의 할 일을 읽지 못했어요. 연결을 확인해 주세요.");
-    const { assignments, drafts, submissions, pagination } = data as DashboardData;
-    const latest = new Map(submissions.map(s => [s.assignment_id, s]));
-    const draftByAssignment = new Map(drafts.map(d => [d.assignment_id, d]));
-    const tasks = assignments.map(a => rankTask(a, a.mission_snapshot.title,
-      draftByAssignment.get(a.id), latest.get(a.id))).sort(compareTasks);
-    const today = await withFeedbackDates(c, { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask });
-    return { ...today, recentReceipts: await recent };
+  const empty = { asOf: "", page: currentPage, pageSize: classroom ? 30 : 8, pendingClasses: 0, total: 0, tasks: [] };
+  try {
+    if (classroom) {
+      const base = { ...empty, asOf: new Date().toISOString() };
+      if (classroom.term_state === "archived") return base;
+      const [{ data, error }, nextTask] = await Promise.all([
+        c.rpc("workspace_page", { p_view: "missions", p_classroom: classroom.id, p_page: currentPage })
+          .abortSignal(AbortSignal.timeout(8000)),
+        currentPage === 1 ? nextClassTask(c, classroom.id, student).catch(() => undefined) : null,
+      ]);
+      if (error || !data) return { ...empty, issue: "unavailable" };
+      const { assignments, drafts, submissions, pagination } = data as DashboardData;
+      const latest = new Map(submissions.map(s => [s.assignment_id, s]));
+      const draftByAssignment = new Map(drafts.map(d => [d.assignment_id, d]));
+      const tasks = assignments.map(a => rankTask(a, a.mission_snapshot.title,
+        draftByAssignment.get(a.id), latest.get(a.id))).sort(compareTasks);
+      const missions: TodayMissions = { ...base, total: pagination?.total ?? assignments.length, tasks, nextTask: nextTask ?? null };
+      if (nextTask === undefined) missions.issue = "recommendation";
+      return withFeedbackDates(c, missions).catch(() => missions);
+    }
+    const { data, error } = await c.rpc("student_today_state", { p_page: currentPage }).abortSignal(AbortSignal.timeout(8000));
+    if (error || !data) return { ...empty, issue: "unavailable" };
+    const missions = data as TodayMissions;
+    return withFeedbackDates(c, missions).catch(() => missions);
+  } catch {
+    return { ...empty, issue: "unavailable" };
   }
-  const
-    r = await c.rpc("student_today_state", {
-      p_page: currentPage,
-    });
-  if (r.error || !r.data)
-    throw Error(
-      "오늘 할 일을 읽지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.",
-    );
-  const today = await withFeedbackDates(c, r.data as TodayState);
-  return { ...today, recentReceipts: await recent };
+}
+
+export async function loadStudentToday(page = 1, classroom?: Classroom): Promise<TodayState | null> {
+  const profile = await requireProfile();
+  if (profile.role !== "student" || profile.consent_status !== "verified") return null;
+  const client = await createClient();
+  const [missions, recentReceipts] = await Promise.all([
+    loadStudentMissions(client, profile.id, page, classroom),
+    Math.trunc(page) > 1 ? undefined : loadRecentReceipts(client, profile.id, classroom?.id),
+  ]);
+  return { ...missions, recentReceipts };
 }
 export async function loadReviewQueue(
   classroom?: string,

@@ -290,6 +290,11 @@ const reviewRecords = ["CI 검토할 첫 글", "CI 검토할 둘째 글"].map((t
   id: randomUUID(), title, loginId: "draft" + randomUUID().replaceAll("-", "").slice(0, 12),
   name: "CI 초안 확인용 학생 " + (index + 1),
 }));
+const reviewReceiptRecords = engines.map((engine, index) => ({
+  engine, id: randomUUID(), title: "CI 검토 접수 복구 " + (index + 1),
+  loginId: "receipt" + randomUUID().replaceAll("-", "").slice(0, 12),
+  name: "CI 검토 접수 학생 " + (index + 1),
+}));
 const filterStudent = {
   loginId: "filter" + randomUUID().replaceAll("-", "").slice(0, 12),
   name: "CI 검토 필터 학생",
@@ -304,7 +309,7 @@ fixtureSql(`insert into public.classrooms(id,name,teacher_id,created_at)
   values('${navigationClassroom}','CI 화면 이동 검증','${accounts[1].id}','2018-01-01');`);
 await edge(teacher, {
   kind: "create_students", requestId: randomUUID(), classroomId: navigationClassroom,
-  students: [...firstLogins, ...reviewRecords, filterStudent].map(({ loginId, name }) => ({ loginId, name, password })),
+  students: [...firstLogins, ...reviewRecords, ...reviewReceiptRecords, filterStudent].map(({ loginId, name }) => ({ loginId, name, password })),
 });
 fixtureSql(`update public.profiles set consent_status='verified' where id in
   (select student_id from public.enrollments where classroom_id='${navigationClassroom}');`);
@@ -313,7 +318,7 @@ const navigationAssignment = await result(await teacher.rpc("assign_mission", {
   p_classroom_id: navigationClassroom,
   p_mission_id: navigationMission.id,
 }), "CI_NAVIGATION_ASSIGN");
-fixtureSql(reviewRecords.map(record => `
+fixtureSql([...reviewRecords, ...reviewReceiptRecords].map(record => `
   update public.profiles set must_change_password=false where id=
     (select id from auth.users where email='${record.loginId}@students.bookforest.invalid');
   insert into public.submissions(id,assignment_id,student_id,title,body,version,status,request_id)
@@ -357,6 +362,7 @@ fs.writeFileSync(
       classroom: navigationClassroom, assignment: navigationAssignment.id,
       firstLogins: Object.fromEntries(firstLogins.map(({ engine, loginId }) => [engine, { loginId, password, nextPassword }])),
       reviewRecords: reviewRecords.map(({ id, title }) => ({ id, title })),
+      reviewReceiptRecords: Object.fromEntries(reviewReceiptRecords.map(({ engine, title }) => [engine, title])),
       filterRecord: { title: filterStudent.title, student: filterStudent.name, mission: navigationMission.title },
     },
     olderExportId,

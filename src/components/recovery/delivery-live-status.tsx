@@ -24,6 +24,12 @@ const recoveryLabels: Record<DeliveryRecovery["phase"], string> = {
   rejected: "실행 요청 거절",
   authorization_unavailable: "운영 PC의 GitHub 인증 확인 필요",
 };
+const pcLabels = {
+  current: "최근 보고 정상 · 자동 보완 감시 신호를 받고 있어요.",
+  delayed: "보고 지연 · 운영 PC의 자동 보완 상태를 확인할 수 없어요.",
+  unconfigured: "미설정 · 연결된 운영 PC의 보고가 아직 없어요.",
+  unavailable: "조회 대기 · 운영 PC의 보고 상태를 읽지 못했어요.",
+};
 
 function intervalLabel(minutes: number) {
   if (minutes < 60) return `${minutes}분`;
@@ -40,11 +46,12 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
   const checkKey = `${code ?? ""}:${runId ?? ""}`;
   const deliveryPolling = !!code && pollable.has(code) && pausedCheck !== checkKey;
   const schedulePolling = state?.scheduleStatus === "delayed" || state?.scheduleStatus === "unavailable";
+  const pcPolling = !!state?.operatorPc;
   useEffect(() => {
-    if (!deliveryPolling && !schedulePolling) return;
+    if (!deliveryPolling && !schedulePolling && !pcPolling) return;
     const controller = new AbortController();
     const fast = deliveryPolling && running;
-    const delay = fast ? 20000 : 60000;
+    const delay = fast ? 20000 : deliveryPolling || schedulePolling ? 60000 : 300000;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
     async function check() {
@@ -66,6 +73,11 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
               ...result,
               lastSuccessAt: known && (!latest || Date.parse(known) > Date.parse(latest)) ? known : latest,
               schedule: result.schedule ?? previous?.schedule,
+              operatorPc: {
+                ...result.operatorPc,
+                lastReportedAt: result.operatorPc?.status === "unavailable"
+                  ? previous?.operatorPc?.lastReportedAt ?? null : result.operatorPc?.lastReportedAt ?? null,
+              },
             };
           });
         } catch {
@@ -80,16 +92,17 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     }
     timer = setTimeout(check, delay);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [checkKey, deliveryPolling, schedulePolling, running, runId]);
+  }, [checkKey, deliveryPolling, schedulePolling, pcPolling, running, runId]);
   const lastSuccess = state?.lastSuccessAt ?? state?.notifiedAt;
   const recovery = state?.recovery;
+  const pc = state?.operatorPc;
   return <>
     <p role="status">
       {refreshError ? "이번 조회가 지연됐어요. 마지막 성공을 유지하고 다시 확인합니다."
         : state ? (labels[state.code] ?? "알림 점검을 다시 확인해 주세요.") : "알림 전달 상태를 확인하지 못했어요."}
       {state?.refreshCode && !refreshError && " " + (labels[state.refreshCode] ?? "GitHub 상태를 다시 확인하고 있어요.")}
       {code && pollable.has(code) && (pausedCheck === checkKey
-        ? " 새로고침하면 다시 확인할 수 있어요."
+        ? " 자동 확인 간격을 늘렸어요. 새로고침으로 바로 확인할 수 있어요."
         : running ? " 약 20초 간격으로 다시 확인합니다." : " 약 1분 간격으로 다시 확인합니다.")}
     </p>
     {state?.observedAt && (
@@ -108,6 +121,11 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     {typeof state?.schedule?.gapMinutes === "number" && (
       <p>최근 두 예약 실행의 간격 · {intervalLabel(state.schedule.gapMinutes)} · 설정 20분</p>
     )}
+    <div className="notice">
+      <p><strong>운영 PC 보고 상태</strong></p>
+      <p>{pcLabels[pc?.status ?? "unavailable"]}</p>
+      <p>운영 PC의 마지막 보고 · {pc?.lastReportedAt ? formatOperationsDate(pc.lastReportedAt) : "확인되지 않았어요"}</p>
+    </div>
     <div className="notice">
       <p><strong>운영 PC의 최근 보완 점검</strong></p>
       {recovery ? <>

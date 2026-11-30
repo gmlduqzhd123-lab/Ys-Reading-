@@ -1,8 +1,8 @@
 "use client";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { BookOpen, Feather, Sprout } from "lucide-react";
-import type { TodayState, TodayTask } from "@/lib/learning-queues";
+import type { RecentReceipt, TodayMissions, TodayState, TodayTask } from "@/lib/learning-queues";
 import { recordDetailHref } from "@/lib/classroom-insights";
 import { formatKoreanDate } from "@/lib/rules";
 import type { Classroom } from "@/lib/data";
@@ -17,6 +17,7 @@ const labels: Record<string, string> = {
 };
 const minutes = { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false } as const;
 const receiptLabels = { submitted: "선생님 확인 대기", revision_requested: "고쳐쓰기 피드백", completed: "작품 완료" };
+type TodaySection = "missions" | "receipts";
 function TaskReceipt({ task, from }: { task: TodayTask; from: string }) {
   const receipt = task.receipt;
   if (!receipt) return null;
@@ -35,7 +36,7 @@ function TaskReceipt({ task, from }: { task: TodayTask; from: string }) {
   </p>;
 }
 export function Today({
-  state,
+  state: initial,
   classes,
   classroom,
   owner,
@@ -45,7 +46,36 @@ export function Today({
   classroom: string;
   owner: string;
 }) {
-  const router = useRouter();
+  const [missionRetry, setMissionRetry] = useState<{ initial: TodayState; missions: TodayMissions }>();
+  const [receiptRetry, setReceiptRetry] = useState<{ initial: TodayState; receipts: RecentReceipt[] }>();
+  const [busy, setBusy] = useState<TodaySection>();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const state = missionRetry?.initial === initial ? missionRetry.missions : initial;
+  const receipts = receiptRetry?.initial === initial ? receiptRetry.receipts : initial.recentReceipts;
+  async function retry(section: TodaySection) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(section);
+    try {
+      const query = new URLSearchParams({ section, classroom, page: String(state.page) });
+      const response = await fetch("/api/student-today?" + query, {
+        cache: "no-store", headers: { "x-bookforest-actor": owner },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]),
+      });
+      if (!response.ok) return;
+      const result = await response.json();
+      if (controller.signal.aborted) return;
+      if (section === "missions") setMissionRetry({ initial, missions: result.missions });
+      else setReceiptRetry({ initial, receipts: result.receipts });
+    } catch {
+      // Keep the existing section's recovery link available.
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(undefined);
+    }
+  }
   const from = hubHref("today", classroom, { todayPage: state.page });
   const active = classes.some((c) => c.term_state !== "archived"),
     next = state.page === 1
@@ -64,10 +94,10 @@ export function Today({
       </div>
       <PendingReceipts key={owner + ":" + classroom} owner={owner} classroom={classroom}
         classes={classes} tasks={state.tasks} next={next} from={from} />
-      {state.recentReceipts === null && <section className="panel" aria-labelledby="today-receipts-heading">
+      {receipts === null && <section className="panel" aria-labelledby="today-receipts-heading">
         <h2 id="today-receipts-heading">최근 글쓰기 접수</h2>
-        <p role="status">최근 접수 기록을 불러오지 못했어요.</p>
-        <button type="button" className="button button-outline" onClick={() => router.refresh()}>최근 접수 다시 불러오기</button>
+        <p role="status">{busy === "receipts" ? "최근 접수 기록을 불러오고 있어요." : "최근 접수 기록을 불러오지 못했어요."}</p>
+        <button type="button" className="button button-outline" disabled={!!busy} onClick={() => void retry("receipts")}>최근 접수 다시 불러오기</button>
       </section>}
       {next && (
         <section className="panel today-next" aria-labelledby="today-next-title">
@@ -89,10 +119,10 @@ export function Today({
           </Link>
         </section>
       )}
-      {!!state.recentReceipts?.length && <section className="panel" aria-labelledby="today-receipts-heading">
+      {!!receipts?.length && <section className="panel" aria-labelledby="today-receipts-heading">
         <h2 id="today-receipts-heading">최근 글쓰기 접수</h2>
         <ul>
-          {state.recentReceipts.map(receipt => <li key={receipt.id}>
+          {receipts.map(receipt => <li key={receipt.id}>
             <Link className="text-link" href={recordDetailHref({
               kind: "writing", id: receipt.id, classroom_id: receipt.assignments.classroom_id,
             }, from)} prefetch={false}>{receipt.assignments.title || "글쓰기 미션"} · {receipt.version}번째 접수</Link>
@@ -152,7 +182,13 @@ export function Today({
           </Link>
         </p>
       )}
-      {(remaining.length > 0 || !next || hasNext) && <section className="panel">
+      {state.issue && <section className="panel" aria-labelledby="today-mission-issue">
+        <h2 id="today-mission-issue">{state.issue === "unavailable" ? "나의 미션 이어가기" : "지금 할 일"}</h2>
+        <p role="status">{busy === "missions" ? "미션을 불러오고 있어요." :
+          state.issue === "unavailable" ? "오늘의 미션을 불러오지 못했어요." : "어떤 미션부터 할지 확인하지 못했어요. 아래에서 배정된 미션을 골라 보세요."}</p>
+        <button type="button" className="button button-outline" disabled={!!busy} onClick={() => void retry("missions")}>미션 다시 불러오기</button>
+      </section>}
+      {state.issue !== "unavailable" && (remaining.length > 0 || !next || hasNext) && <section className="panel">
         <h2>나의 미션 이어가기</h2>
         {!state.tasks.length && (
           <p>

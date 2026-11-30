@@ -330,6 +330,10 @@ export class PersonalDraftVault {
 }
 let browserVault: PersonalDraftVault | null = null;
 export const personalDraftEvent = "bookforest:personal-draft";
+export function isPersonalReceiptStorageKey(owner: string, key: string | null) {
+  const root = prefix + owner + ":";
+  return key === null || key === root + "config" || key.startsWith(root + "receipt:");
+}
 export function getPersonalDraftVault() {
   if (
     typeof window === "undefined" ||

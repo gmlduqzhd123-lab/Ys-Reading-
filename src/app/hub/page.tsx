@@ -136,6 +136,7 @@ export default async function HubPage({
     plazaReports = r.data;
   }
   let classroomTools: ClassroomToolState | null = null;
+  let quickReadingUnavailable = false;
   const activeReadingClasses = data.classes.filter(classroom => classroom.term_state !== "archived");
   const toolsClass = activeReadingClasses.length === 1 ? activeReadingClasses[0].id : undefined;
   if (
@@ -145,21 +146,26 @@ export default async function HubPage({
     toolsClass &&
     (tab === "today" || (tab === "reading" && !linkedRecord))
   ) {
-    const c = await createClient(),
-      r = await c.rpc("classroom_tool_state", {
+    try {
+      const c = await createClient();
+      const r = await c.rpc("classroom_tool_state", {
         p_classroom: toolsClass,
         p_query: "",
         p_page: 1,
-      });
-    if (r.error)
-      throw Error("간편 독서 기록을 읽지 못했어요. 연결을 확인해 주세요.");
-    classroomTools = r.data as ClassroomToolState;
+      }).abortSignal(AbortSignal.timeout(8000));
+      if (r.error || !r.data) throw Error("간편 독서 기록을 읽지 못했어요. 연결을 확인해 주세요.");
+      classroomTools = r.data as ClassroomToolState;
+    } catch (error) {
+      if (tab !== "today") throw error;
+      quickReadingUnavailable = true;
+    }
   }
   return (
     <>
       <LearningHub
         data={data}
         classroomTools={classroomTools}
+        quickReadingUnavailable={quickReadingUnavailable}
         learningToken={learningToken}
         initialTab={tab}
         google={google}

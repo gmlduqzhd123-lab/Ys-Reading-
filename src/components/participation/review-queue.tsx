@@ -9,6 +9,7 @@ import { Field } from "@/components/hub/shared";
 import { useTeacherWorkDraft, TeacherWorkDraftNotice } from "@/components/teacher-work-draft";
 import { ParticipationForm, TextArea, value } from "./form";
 import { ReviewHistory } from "./review-history";
+import { ReviewReceipts } from "./review-receipts";
 import { RecordText, RecordTextContent, type RecordTextData } from "./record-text";
 import { LearningReadIssue } from "./learning-read-issue";
 
@@ -245,6 +246,7 @@ export function ReviewQueue({
       <ParticipationForm
         key={kind + selected.join(",")}
         command="review_batch"
+        reviewReceipt={{ owner, count: selected.length }}
         label={kind === "reading" ? "읽은 기록 확인·보상 반영"
           : isBatch ? "선택한 최신 글 검토 완료"
           : decision === "revision_requested" ? "고쳐쓰기 피드백 보내기" : "이 글 확인 완료"}
@@ -321,9 +323,14 @@ export function ReviewQueue({
     </section>
   );
 
+  const savedResults = <ReviewReceipts key={owner} owner={owner} disabled={sending}
+    writing={state.issue ? undefined : state.totals.writing} reading={state.issue ? undefined : state.totals.reading}
+    onConfirmed={() => { if (selected.length) checkTargets(selected); }} />;
+
   if (state.issue) return (
     <section className="review-queue" data-hub-dirty={draft.unsaved || sending}>
       <h2>학생 기록 확인</h2>
+      {savedResults}
       <LearningReadIssue issue={state.issue} resource="검토함" />
     </section>
   );
@@ -331,6 +338,7 @@ export function ReviewQueue({
   if (focused) return (
     <section className="review-queue" data-hub-dirty={draft.unsaved || sending}>
       <h1>학생 기록 확인</h1>
+      {savedResults}
       {result}
       {restoreNotice}
       {current && <TeacherWorkDraftNotice draft={draft} />}
@@ -341,6 +349,7 @@ export function ReviewQueue({
   return (
     <div className="review-queue" data-hub-dirty={draft.unsaved || sending}>
       <h2>학생 기록 확인</h2>
+      {savedResults}
       {result}
       <TeacherWorkDraftNotice draft={draft} />
       {restoreNotice}

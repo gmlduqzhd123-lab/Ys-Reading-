@@ -42,7 +42,7 @@ export function ClassContext({
               try {
                 await rememberHubClass(owner, id);
                 const nextTab = unavailable.includes(id) ? "today" : tab;
-                const keys = nextTab === "search" ? ["kind", "q", "from", "to", "status"]
+                const keys = nextTab === "search" ? ["kind", "q", "from", "to", "status", "dateBasis", "review"]
                   : nextTab === "overview" ? ["week"] : nextTab === "review" ? ["reviewKind"] : [];
                 const filters = Object.fromEntries(keys.map(key => [key, query.get(key) ?? ""]));
                 router.push(hubHref(nextTab, id, filters));

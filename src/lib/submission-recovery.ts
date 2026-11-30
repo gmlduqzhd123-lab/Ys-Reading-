@@ -12,6 +12,35 @@ const schema = z.object({
 }).strict();
 
 export type PendingSubmission = z.infer<typeof schema>;
+const receiptSignal = z.object({ assignment: z.uuid(), requestId: z.uuid(), classroom: z.uuid().optional() });
+type ReceiptSignal = z.infer<typeof receiptSignal>;
+const receiptChannel = (actor: string) => new BroadcastChannel("bookforest:submission-receipt:" + actor);
+
+// The channel only signals which request to read. Each recipient verifies it
+// with its own signed-in session before clearing a pending marker.
+export function announceSubmissionReceipt(actor: string, assignment: string, marker: PendingSubmission) {
+  try {
+    const channel = receiptChannel(actor);
+    try {
+      channel.postMessage({ assignment, requestId: marker.requestId, classroom: marker.classroomId });
+    } finally {
+      channel.close();
+    }
+  } catch {}
+}
+
+export function watchSubmissionReceipts(actor: string, onReceipt: (signal: ReceiptSignal) => void) {
+  try {
+    const channel = receiptChannel(actor);
+    channel.onmessage = event => {
+      const result = receiptSignal.safeParse(event.data);
+      if (result.success) onReceipt(result.data);
+    };
+    return () => channel.close();
+  } catch {
+    return undefined;
+  }
+}
 
 export function readPendingSubmission(raw: string | null, now = Date.now()) {
   if (!raw || raw.length > 300) return null;

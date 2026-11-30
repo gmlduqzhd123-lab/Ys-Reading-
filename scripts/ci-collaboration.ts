@@ -129,6 +129,93 @@ const events = checked(
   "CI_STAFF_REWARD",
 );
 if (events.length !== 1) throw Error("CI_STAFF_DUPLICATE_REWARD");
+
+// Use a fresh student so reward and version counts are independent of browser fixtures.
+const raceEmail = "ci.review-race." + randomUUID() + "@example.com";
+const racePassword = "ReviewRace-CI-" + randomUUID() + "aA!";
+const raceAccount = checked(await admin.auth.admin.createUser({
+  email: raceEmail, password: racePassword, email_confirm: true,
+}), "CI_REVIEW_RACE_ACCOUNT").user;
+if (!raceAccount) throw Error("CI_REVIEW_RACE_ACCOUNT");
+checked(await admin.from("profiles").update({ consent_status: "verified" }).eq("id", raceAccount.id)
+  .select("id").single(), "CI_REVIEW_RACE_CONSENT");
+checked(await admin.from("enrollments").insert({ classroom_id: f.classroom, student_id: raceAccount.id })
+  .select("student_id").single(), "CI_REVIEW_RACE_ENROLLMENT");
+const raceStudent = createClient(f.url, f.key, { auth: { persistSession: false, autoRefreshToken: false } });
+checked(await raceStudent.auth.signInWithPassword({ email: raceEmail, password: racePassword }), "CI_REVIEW_RACE_LOGIN");
+const submitArgs = {
+  p_assignment_id: f.assignment, p_title: "CI 동시 검토", p_body: "두 교사의 검토를 확인하는 합성 글입니다.",
+  p_request_id: randomUUID(),
+};
+const original = checked(await raceStudent.rpc("submit_work", submitArgs), "CI_REVIEW_RACE_FIRST");
+function reviewArgsFor(id: string, body: string, decision: "completed" | "revision_requested" = "completed") {
+  return {
+    p_command: "review_batch", p_request_id: randomUUID(),
+    p_payload: { items: [{ id, kind: "writing", read: true }], body, decision },
+  };
+}
+const revision = reviewArgsFor(original.id, "수정할 부분을 더 자세히 설명해 보세요.", "revision_requested");
+checked(await owner.rpc("participation_command", revision), "CI_REVIEW_RACE_REQUEST_REVISION");
+const revisedArgs = { ...submitArgs, p_body: "피드백을 확인하고 근거를 추가한 다음 버전입니다.", p_request_id: randomUUID() };
+const staleRequests = [
+  reviewArgsFor(original.id, "이전 버전을 확인했습니다."),
+  reviewArgsFor(original.id, "다른 교사가 이전 버전을 확인했습니다."),
+];
+const [firstStale, secondStale, revised, retry] = await Promise.all([
+  owner.rpc("participation_command", staleRequests[0]),
+  reviewer.rpc("participation_command", staleRequests[1]),
+  raceStudent.rpc("submit_work", revisedArgs),
+  raceStudent.rpc("submit_work", revisedArgs),
+]);
+for (const result of [firstStale, secondStale]) {
+  if (!["BF_STALE_SUBMISSION", "BF_ALREADY_REVIEWED"].includes(result.error?.message ?? ""))
+    throw Error("CI_REVIEW_RACE_STALE_DECISION");
+}
+const savedVersion = checked(revised, "CI_REVIEW_RACE_REVISED");
+if (savedVersion.version !== 2 || savedVersion.status !== "submitted" ||
+  checked(retry, "CI_REVIEW_RACE_RETRY").id !== savedVersion.id) throw Error("CI_REVIEW_RACE_DUPLICATE_VERSION");
+
+const contenders = [
+  { client: owner, peer: reviewer, id: f.accounts[1].id, args: reviewArgsFor(savedVersion.id, "근거를 보강했어요.") },
+  { client: reviewer, peer: owner, id: accounts[0].id, args: reviewArgsFor(savedVersion.id, "표현을 명확하게 다듬었어요.") },
+];
+const results = await Promise.all(contenders.map(item => item.client.rpc("participation_command", item.args)));
+const accepted = results.flatMap((outcome, index) => {
+  if (!outcome.error && outcome.data?.reviewed === 1) return [contenders[index]];
+  if (outcome.error?.message !== "BF_ALREADY_REVIEWED") throw Error("CI_REVIEW_RACE_CONFLICT");
+  return [];
+});
+if (accepted.length !== 1) throw Error("CI_REVIEW_RACE_DOUBLE_DECISION");
+const winner = accepted[0];
+checked(await winner.client.rpc("participation_command", winner.args), "CI_REVIEW_RACE_TEACHER_RETRY");
+const receiptArgs = { p_request_id: winner.args.p_request_id };
+const [ownReceipt, otherReceipt, rejectedReceipt, versions, comments, awards] = await Promise.all([
+  winner.client.rpc("teacher_review_receipt", receiptArgs),
+  winner.peer.rpc("teacher_review_receipt", receiptArgs),
+  owner.rpc("teacher_review_receipt", { p_request_id: staleRequests[0].p_request_id }),
+  admin.from("submissions").select("id,version,status").eq("student_id", raceAccount.id).eq("assignment_id", f.assignment).order("version"),
+  admin.from("feedback").select("submission_id,teacher_id,decision").in("submission_id", [original.id, savedVersion.id]),
+  admin.from("activity_events").select("kind,id,coins").eq("student_id", raceAccount.id).eq("source_key", f.assignment),
+]);
+if (checked(ownReceipt, "CI_REVIEW_RACE_RECEIPT").reviewed !== 1 || otherReceipt.error || otherReceipt.data !== null ||
+  rejectedReceipt.error || rejectedReceipt.data !== null) throw Error("CI_REVIEW_RACE_RECEIPT_SCOPE");
+const persisted = checked(versions, "CI_REVIEW_RACE_VERSIONS"),
+  feedback = checked(comments, "CI_REVIEW_RACE_FEEDBACK"),
+  rewards = checked(awards, "CI_REVIEW_RACE_REWARD");
+if (persisted.length !== 2 || persisted[0].id !== original.id || persisted[0].status !== "revision_requested" ||
+  persisted[1].id !== savedVersion.id || persisted[1].status !== "completed" ||
+  feedback.length !== 2 || !feedback.some(row => row.submission_id === original.id && row.decision === "revision_requested") ||
+  !feedback.some(row => row.submission_id === savedVersion.id && row.teacher_id === winner.id && row.decision === "completed") ||
+  rewards.length !== 2 || rewards.filter(row => row.kind === "mission").length !== 1 ||
+  rewards.filter(row => row.kind === "revision").length !== 1) throw Error("CI_REVIEW_RACE_PERSISTENCE");
+const ledger = checked(await admin.from("economy_ledger").select("source_key,amount").eq("student_id", raceAccount.id),
+  "CI_REVIEW_RACE_LEDGER");
+const paid = rewards.filter(row => row.coins > 0);
+if (ledger.length !== paid.length || paid.some(event => !ledger.some(row =>
+  row.source_key === "event:" + event.id && row.amount === event.coins))) throw Error("CI_REVIEW_RACE_LEDGER_DUPLICATE");
+console.log(JSON.stringify({ concurrentReviewers: 2, concurrentStudentWrites: 2,
+  acceptedLatestReviews: 1, persistedVersions: 2, feedbackPerVersion: 1, duplicateRewards: 0, scopedReviewReceipts: true }));
+
 const reportStudents = checked(
   await reviewer
     .from("enrollments")

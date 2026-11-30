@@ -49,7 +49,7 @@ jobs:
         id: load
         if: always() && steps.fixtures.outcome == 'success' && !cancelled()
         run: npx tsx scripts/ci-concurrency.ts
-      - name: Verify delegated teacher and account worker permissions
+      - name: Verify delegated permissions and concurrent teacher review and student revision
         id: collaboration
         if: always() && steps.load.outcome == 'success' && !cancelled()
         run: npx tsx scripts/ci-collaboration.ts

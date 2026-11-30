@@ -12,7 +12,7 @@ export interface TodayTask {
       feedbackAt: string | null;
     } | null;
 }
-export interface TodayState {
+export interface TodayMissions {
   asOf: string;
   page: number;
   total: number;
@@ -20,6 +20,9 @@ export interface TodayState {
   pendingClasses: number;
   tasks: TodayTask[];
   nextTask?: TodayTask | null;
+  issue?: "unavailable" | "recommendation";
+}
+export interface TodayState extends TodayMissions {
   recentReceipts?: RecentReceipt[] | null;
 }
 export type RecentReceipt = {

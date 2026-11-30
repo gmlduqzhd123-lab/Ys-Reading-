@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import type { Page } from "@playwright/test";
 import JSZip from "jszip";
 import { test, expect } from "./checked-test";
@@ -103,6 +104,7 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await loseNextReply(page, "/api/submission-receipt", "POST", 502);
   await page.getByRole("button", { name: "선생님께 제출하기", exact: true }).click();
   await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText("접수 확인 정보를 개인 기기 보관함에 암호화해 저장했어요.", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-reply:/api/submission-receipt").length)).toBe(1);
   runtimeCheck.phase("recover-receipt-in-reopened-tab");
   const reopened = await page.context().newPage();
@@ -121,34 +123,53 @@ test("initial password setup returns to the original mission", async ({ page, ru
     await deviceReceipt.getByLabel("본인만 사용하는 개인 기기입니다", { exact: true }).check();
     await deviceReceipt.getByLabel("기기 보관 암호", { exact: true }).fill(passphrase);
     await deviceReceipt.getByRole("button", { name: "기기 초안 보관 열기", exact: true }).click();
+    await expect(deviceReceipt.getByRole("button", { name: "접수 결과 확인", exact: true })).toBeVisible();
+    await loseNextReply(reopened, "/api/submission-receipt", "GET", 503);
+    await deviceReceipt.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
+    await expect(deviceReceipt.getByText(/접수 결과를 읽지 못했어요/)).toBeVisible();
     await deviceReceipt.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
     await expect(deviceReceipt.getByText(/1번째 글의 접수를 확인했어요/)).toBeVisible();
+    await expect(page.getByText(/1번째 글의 접수를 확인했어요/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "접수 결과 확인", exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => Object.keys(sessionStorage)
+      .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
+    await deviceReceipt.getByRole("link", { name: "확인한 제출 보기", exact: true }).click();
+    await expect(reopened.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(reopened.getByText(text, { exact: true })).toBeVisible();
+    await reopened.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
+    const selectedToday = new URL(today + "&todayPage=1", page.url()).href;
+    await expect(reopened).toHaveURL(selectedToday);
     reopenedErrors();
   } finally {
     await reopened.close();
   }
   await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
   await expect(page).toHaveURL(new URL(today, page.url()).href);
-  const pending = page.getByRole("region", { name: "글쓰기 접수 확인", exact: true });
-  await expect(pending.getByRole("heading", { name: "접수 확인이 필요한 글" })).toBeVisible();
-  await page.reload();
-  await expect(pending.getByRole("button", { name: "접수 결과 확인" })).toBeVisible();
-  await loseNextReply(page, "/api/submission-receipt", "GET", 503);
-  await pending.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
-  await expect(pending.getByText(/접수 결과를 읽지 못했어요/)).toBeVisible();
-  await pending.getByRole("button", { name: "접수 결과 확인", exact: true }).click();
-  await expect(pending.getByText(/1번째 글의 접수를 확인했어요/)).toBeVisible();
-  expect(await page.evaluate(() => Object.keys(sessionStorage)
-    .some(key => key.startsWith("bookforest.submission-recovery:")))).toBe(false);
   runtimeCheck.phase("student-today-exact-receipt");
   await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
-  await pending.getByRole("link", { name: "확인한 제출 보기", exact: true }).click();
-  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  await expect(page.getByText(text, { exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "오늘 할 일로 돌아가기", exact: true }).click();
-  const selectedToday = new URL("/hub?tab=today&classroom=" + classroom + "&todayPage=1", page.url()).href;
-  await expect(page).toHaveURL(selectedToday);
-  await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
+
+  if (process.env.GITHUB_ACTIONS === "true") {
+    if (!/^http:\/\/(127\.0\.0\.1|localhost):54321$/.test(fixture.url)) throw Error("LOCAL_TEST_PROJECT_REQUIRED");
+    runtimeCheck.phase("student-recover-only-failed-missions");
+    const changeAccess = (sql: string) => execFileSync("docker", [
+      "exec", "-i", "supabase_db_bookforest", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q",
+    ], { input: sql, stdio: ["pipe", "pipe", "pipe"] });
+    const functionName = "public.workspace_page(text,uuid,integer,uuid,text,integer)";
+    try {
+      changeAccess("revoke execute on function " + functionName + " from authenticated");
+      await page.goto(today + "&todayPage=1");
+      await expect(page.getByText("오늘의 미션을 불러오지 못했어요.", { exact: true })).toBeVisible();
+      await expect(page.getByRole("region", { name: "최근 글쓰기 접수", exact: true })
+        .getByRole("link", { name: /1번째 접수/ })).toBeVisible();
+      await expect(page.getByRole("link", { name: /책 읽고 기록하기/ })).toBeVisible();
+    } finally {
+      changeAccess("grant execute on function " + functionName + " to authenticated");
+    }
+    const beforeRetry = page.url();
+    await page.getByRole("button", { name: "미션 다시 불러오기", exact: true }).click();
+    await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
+    await expect(page).toHaveURL(beforeRetry);
+  }
   await page.goto("/hub?tab=today&classroom=");
   await expect(page.getByText(/1번째 글 접수.*선생님 확인 대기/)).toBeVisible();
 });
@@ -291,6 +312,74 @@ test("filters the teacher queue and saves selected search records across pages",
   await page.getByRole("button", { name: "기록 찾기", exact: true }).click();
   await expect(page).toHaveURL(url => url.searchParams.get("review") === "pending");
   await expect(backdated).toHaveCount(0);
+  runtimeCheck.phase("teacher-carries-search-filters-to-another-class");
+  const scoped = new URL(page.url());
+  scoped.searchParams.set("student", fixture.mobile.id);
+  scoped.searchParams.set("page", "2");
+  await page.goto(scoped.toString());
+  await page.getByRole("combobox", { name: "지금 보고 있는 학급", exact: true }).selectOption(classroom);
+  await expect(page).toHaveURL(url => url.searchParams.get("classroom") === classroom && !url.searchParams.has("page"));
+  const switched = new URL(page.url()).searchParams;
+  expect(switched.get("dateBasis")).toBe("created");
+  expect(switched.get("review")).toBe("pending");
+  expect(switched.get("q")).toBe("CI 다음 페이지 기록");
+  expect(switched.has("student")).toBe(false);
+  await expect(page.getByLabel("독서 날짜 기준", { exact: true })).toHaveValue("created");
+  await expect(page.getByLabel("교사 확인 상태", { exact: true })).toHaveValue("pending");
+});
+
+test("teacher reopens the review receipt after a committed response is lost", async ({ page, runtimeCheck }, info) => {
+  const { classroom, reviewReceiptRecords } = fixture.navigation;
+  const teacher = fixture.accounts[1], title = reviewReceiptRecords[info.project.name];
+  const path = "/hub?tab=review&classroom=" + classroom;
+  runtimeCheck.phase("teacher-read-and-review");
+  await page.goto(path);
+  await enter(page, teacher.email, teacher.password);
+  await page.getByRole("region", { name: "검토할 기록" }).getByRole("button", { name: new RegExp(title) }).click();
+  const checked = page.getByRole("checkbox", { name: "이 기록을 읽고 확인했어요", exact: true });
+  await expect(checked).toBeEnabled();
+  await checked.check();
+  const feedback = "연결이 끊겨도 확인할 수 있는 합성 피드백입니다.";
+  await page.getByRole("textbox", { name: /피드백/ }).fill(feedback);
+  await page.evaluate(() => {
+    const normal = window.fetch;
+    window.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : null;
+      const url = new URL(request?.url ?? String(input), location.origin);
+      const action = new Headers(init?.headers ?? request?.headers).has("next-action");
+      if (url.origin !== location.origin || url.pathname !== "/hub" || !action)
+        return normal(input, init);
+      window.fetch = normal;
+      const response = await normal(input, init);
+      await response.text();
+      performance.mark("fixture-lost-review-reply");
+      throw Error("CI review response lost");
+    };
+  });
+  await page.getByRole("button", { name: "이 글 확인 완료", exact: true }).click();
+  await expect(page.getByText(/저장 결과를 확인하지 못했어요/)).toBeVisible();
+  expect(await page.evaluate(() => performance.getEntriesByName("fixture-lost-review-reply").length)).toBe(1);
+  const stored = await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("bookforest.review-receipt:"))
+    .map(key => JSON.parse(localStorage.getItem(key)!)));
+  expect(stored).toEqual([{ count: 1, savedAt: expect.any(Number) }]);
+
+  runtimeCheck.phase("teacher-checks-server-receipt-in-a-new-tab");
+  const reopened = await page.context().newPage();
+  const errors = watchBrowserErrors(reopened);
+  await errors.ready;
+  try {
+    await reopened.goto(new URL(path, page.url()).href);
+    const result = reopened.getByRole("region", { name: "검토 저장 결과 확인", exact: true });
+    await result.getByRole("button", { name: "저장 결과 확인", exact: true }).click();
+    await expect(result.getByText(/1건의 검토가 서버에 저장됐어요/)).toBeVisible();
+    await expect(result.getByText(/현재 검토 대기/)).toBeVisible();
+    await expect(reopened.getByRole("region", { name: "검토할 기록" }).getByRole("button", { name: new RegExp(title) })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "검토 저장 결과 확인", exact: true })
+      .getByRole("button", { name: "저장 결과 확인", exact: true })).toHaveCount(0);
+    errors();
+  } finally {
+    await reopened.close();
+  }
 });
 
 test("quick reading needs an explicit classroom and invalid search keeps it", async ({ page, runtimeCheck }) => {

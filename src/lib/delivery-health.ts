@@ -7,6 +7,10 @@ export type DeliveryRecovery = {
   checkedAt: string | null;
   runId: number | null;
 };
+export type OperatorPcHealth = {
+  status: "current" | "delayed" | "unconfigured" | "unavailable";
+  lastReportedAt: string | null;
+};
 export interface DeliveryHealth {
   configured: boolean;
   healthy: boolean;
@@ -21,11 +25,12 @@ export interface DeliveryHealth {
   scheduleStatus?: ReturnType<typeof githubScheduleStatus>;
   scheduleSource?: "operator-pc" | "server-github" | null;
   recovery?: DeliveryRecovery | null;
+  operatorPc: OperatorPcHealth;
   source: "operator-pc" | "server-github";
 }
 export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealth> {
   const now = Date.now();
-  let local: DeliveryHealth | null = null;
+  let local: Omit<DeliveryHealth, "operatorPc" | "source"> | null = null;
   try {
     const c = getSupabaseConfig();
     if (c) {
@@ -40,11 +45,12 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     }
   } catch {}
   const observed = Date.parse(local?.observedAt ?? "");
-  const freshLocal =
-    local?.configured &&
-    Number.isFinite(observed) &&
-    observed <= now + 60000 &&
-    now - observed < 45 * 60000;
+  const validReport = !!local?.configured && Number.isFinite(observed) && observed <= now + 60000;
+  const freshLocal = validReport && now - observed < 45 * 60000;
+  const operatorPc: OperatorPcHealth = {
+    status: !local ? "unavailable" : !local.configured ? "unconfigured" : freshLocal ? "current" : "delayed",
+    lastReportedAt: validReport ? local?.observedAt ?? null : null,
+  };
   // The PC may intentionally be off. Public GitHub metadata supplies a second
   // observer; a missing PC heartbeat alone must not invent a delivery failure.
   // Cache only fixed-repository public metadata, never authenticated user data.
@@ -66,7 +72,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
       return { schedule, scheduleSource, scheduleStatus: githubScheduleStatus(schedule) };
     });
   if (local && freshLocal && local.code === "OK" && (!pendingRun || (local.runId ?? 0) >= pendingRun))
-    return { ...local, source: "operator-pc", ...await scheduleProbe };
+    return { ...local, operatorPc, source: "operator-pc", ...await scheduleProbe };
 
   const revalidate = pendingRun || local?.code === "GITHUB_CHECK_RUNNING" ? 20 : freshLocal ? 60 : 300;
   const [result, schedule] = await Promise.all([
@@ -79,6 +85,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
   )
     return {
       ...local,
+      operatorPc,
       source: "operator-pc",
       ...schedule,
       ...(result.runId === null ? { refreshCode: result.code } : {}),
@@ -99,6 +106,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     notifiedAt: previousRun ? null : result.notifiedAt,
     lastSuccessAt,
     recovery: local?.recovery ?? null,
+    operatorPc,
     ...schedule,
     ...(refreshCode ? { refreshCode } : {}),
     runId: knownRun ? Math.max(knownRun, result.runId ?? 0) : result.runId,

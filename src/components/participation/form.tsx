@@ -9,6 +9,7 @@ import {
 import { useRouter } from "next/navigation";
 import { participationCommand } from "@/app/hub/participation-actions";
 import type { participationCommands } from "@/lib/participation";
+import { forgetReviewRequest, rememberReviewRequest } from "@/lib/teacher-review-receipts";
 export function ParticipationForm({
   command,
   payload,
@@ -17,6 +18,7 @@ export function ParticipationForm({
   onSuccess,
   onBusyChange,
   onReviewChanged,
+  reviewReceipt,
   disabled=false,
 }: {
   command: (typeof participationCommands)[number];
@@ -26,6 +28,7 @@ export function ParticipationForm({
   onSuccess?: (data: Record<string, unknown>) => void | Promise<void>;
   onBusyChange?: (busy: boolean) => void;
   onReviewChanged?: () => void;
+  reviewReceipt?: { owner: string; count: number };
   disabled?:boolean;
 }) {
   const router = useRouter(),
@@ -57,15 +60,19 @@ export function ParticipationForm({
         const fd = new FormData(e.currentTarget);
         onBusyChange?.(true);
         start(async () => {
+          let uncertain = "연결이 끊겼어요. 입력을 유지한 채 다시 시도해 주세요.";
           try {
-            key.current ??= crypto.randomUUID();
+            const requestId = key.current ??= crypto.randomUUID();
+            if (reviewReceipt && rememberReviewRequest(reviewReceipt.owner, requestId, reviewReceipt.count))
+              uncertain = "저장 결과를 확인하지 못했어요. ‘검토 저장 결과 확인’에서 먼저 확인해 주세요.";
             const result = await participationCommand({
               command,
               payload: payload(fd),
-              requestId: key.current,
+              requestId,
             });
+            if (reviewReceipt && !result.reviewUnconfirmed) forgetReviewRequest(reviewReceipt.owner, requestId);
             setOk(result.ok);
-            setMessage(result.message);
+            setMessage(result.reviewUnconfirmed ? uncertain : result.message);
             if (result.ok) {
               key.current = null;
               setDirty(false);
@@ -77,7 +84,7 @@ export function ParticipationForm({
             }
           } catch {
             setOk(false);
-            setMessage("연결이 끊겼어요. 입력을 유지한 채 다시 시도해 주세요.");
+            setMessage(uncertain);
           } finally {
             onBusyChange?.(false);
           }

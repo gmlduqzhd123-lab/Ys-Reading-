@@ -43,6 +43,7 @@ const tabGroups = [
 export function LearningHub({
   data,
   classroomTools,
+  quickReadingUnavailable,
   learningToken,
   initialTab,
   google,
@@ -64,6 +65,7 @@ export function LearningHub({
 }: {
   data: HubData;
   classroomTools?:ClassroomToolState|null;
+  quickReadingUnavailable?: boolean;
   learningToken?:string;
   initialTab?: string;
   google: { configured: boolean; connected: boolean };
@@ -307,9 +309,15 @@ export function LearningHub({
           ) : (
             <>
               {tab === "today" && studentToday && (
-                <Today owner={data.profile.id} state={studentToday} classes={data.classes} classroom={data.selectedClassroom ?? ""} />
+                <Today key={`${data.profile.id}:${data.selectedClassroom ?? ""}:${studentToday.page}`}
+                  owner={data.profile.id} state={studentToday} classes={data.classes} classroom={data.selectedClassroom ?? ""} />
               )}
               {tab === "today" && quickReading}
+              {tab === "today" && quickReadingUnavailable && (
+                <p className="notice">간편 독서 기록을 불러오지 못했어요.{" "}
+                  <Link href={hubHref("reading", data.selectedClassroom ?? "")}>나의 책장에서 기록하기</Link>
+                </p>
+              )}
               {teacher && ["today", "overview"].includes(tab) && overview && (
                 <ClassOverviewPanel
                   owns={owns}
