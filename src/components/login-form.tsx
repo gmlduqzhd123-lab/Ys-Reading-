@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { ArrowRight, LockKeyhole } from "lucide-react";
 import { login } from "@/app/actions";
 
@@ -10,11 +10,22 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
   teacher?: boolean;
 }) {
   const [pending, startTransition] = useTransition();
+  const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
   const [identifier, setIdentifier] = useState("");
+  useEffect(() => setReady(true), []);
+  const disabled = !ready || !configured || pending;
   return (
     <form
-      action={(formData) => {
+      method="post"
+      onSubmit={event => {
+        event.preventDefault();
+        if (disabled) return;
+        const formData = new FormData(event.currentTarget);
+        // Use the actual field value even when the browser filled it for us.
+        setIdentifier(String(formData.get("identifier") ?? ""));
+        const password = event.currentTarget.elements.namedItem("password");
+        if (password instanceof HTMLInputElement) password.value = "";
         setMessage("");
         startTransition(async () => {
           try {
@@ -41,7 +52,7 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
           autoComplete="username"
           placeholder={teacher ? "학교에서 사용하는 이메일" : "선생님에게 받은 아이디"}
           maxLength={254}
-          disabled={!configured || pending}
+          disabled={disabled}
         />
       </div>
       <div className="field">
@@ -54,7 +65,7 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
           autoComplete="current-password"
           placeholder="비밀번호를 입력해 주세요"
           maxLength={256}
-          disabled={!configured || pending}
+          disabled={disabled}
         />
       </div>
       {message && (
@@ -65,7 +76,7 @@ export function LoginForm({ configured, intent, next, teacher = false }: {
       <button
         className="button button-primary"
         type="submit"
-        disabled={!configured || pending}
+        disabled={disabled}
       >
         {pending ? "교실 문을 열고 있어요…" : teacher ? "비밀번호로 로그인" : "내 교실로 들어가기"}
         <ArrowRight size={16} />
