@@ -165,3 +165,34 @@ for (const { github, expected } of [
     expect(Date.parse(observed.lastSuccessAt!)).toBeGreaterThanOrEqual(Date.parse(lastSuccessAt));
   });
 }
+
+it("reconciles a legacy PC receipt immediately even when its healthy delivery result is reused", async () => {
+  const now = Date.now();
+  const requestedAt = new Date(now - 90000).toISOString();
+  const pending = { phase: "requested", runId: null, requestedAt, checkedAt: null };
+  const run = {
+    head_branch: "main", event: "workflow_dispatch", id: 42,
+    actor: { login: "gmlduqzhd123-lab" }, status: "completed", conclusion: "success",
+    created_at: new Date(now - 88000).toISOString(),
+  };
+  let candidates: typeof run[] | null = [
+    run,
+    { ...run, id: 43, actor: { login: "another-teacher" } },
+    { ...run, id: 44, created_at: new Date(now - 220000).toISOString() },
+  ];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("/rpc/")) return Response.json({
+      configured: true, healthy: true, code: "OK", observedAt: new Date(now).toISOString(), runId: 42, recovery: pending,
+    });
+    if (url.includes("event=workflow_dispatch"))
+      return candidates ? Response.json({ workflow_runs: candidates }) : new Response(null, { status: 429 });
+    return githubResponse(url);
+  }));
+  expect(await deliveryHealth()).toMatchObject({ source: "operator-pc", recovery: {
+    phase: "confirmed", runId: 42, requestedAt, checkedAt: expect.any(String),
+  } });
+  candidates = [run, { ...run, id: 45 }];
+  expect((await deliveryHealth()).recovery).toEqual(pending);
+  candidates = null;
+  expect((await deliveryHealth()).recovery).toEqual(pending);
+});

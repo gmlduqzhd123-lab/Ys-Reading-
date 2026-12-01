@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHmac } from "node:crypto";
 import { decryptBackup, encryptBackup, projectRef } from "./operator-vault.mjs";
+import { backupTransportError } from "./backup-diagnostics.mjs";
 export function readAgent(directory, key) {
   const value = decryptBackup(
     fs.readFileSync(path.join(directory, "backup-agent.bfagent"), "utf8"),
@@ -22,6 +23,26 @@ export function writeAgent(directory, key, value) {
   fs.writeFileSync(file + ".tmp", encryptBackup(value, key), { mode: 0o600 });
   fs.renameSync(file + ".tmp", file);
 }
+async function sendBackupReport(agent, route, errorCode, payload) {
+  const signature = createHmac("sha256", Buffer.from(agent.secret, "hex"))
+    .update(payload)
+    .digest("hex");
+  let response;
+  try {
+    response = await fetch(agent.url + "/rest/v1/rpc/" + route, {
+      method: "POST",
+      headers: { apikey: agent.apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_payload: payload, p_signature: signature }),
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (cause) {
+    throw backupTransportError(errorCode, { cause });
+  }
+  if (!response.ok) throw backupTransportError(errorCode, { response });
+  const reply = await response.json().catch(() => null);
+  if (reply?.accepted !== true) throw Error(errorCode);
+}
 export async function reportAgent(directory, key, agent, state, code, phase) {
   // Persist before sending: crashes cannot reuse a sequence with different contents.
   agent.sequence++;
@@ -35,17 +56,7 @@ export async function reportAgent(directory, key, agent, state, code, phase) {
     code,
     phase,
   });
-  const signature = createHmac("sha256", Buffer.from(agent.secret, "hex"))
-    .update(payload)
-    .digest("hex");
-  const r = await fetch(agent.url + "/rest/v1/rpc/backup_agent_report", {
-    method: "POST",
-    headers: { apikey: agent.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ p_payload: payload, p_signature: signature }),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!r.ok || (await r.json()).accepted !== true)
-    throw Error("BACKUP_REPORT_UNAVAILABLE");
+  await sendBackupReport(agent, "backup_agent_report", "BACKUP_REPORT_UNAVAILABLE", payload);
 }
 export async function reportCopies(directory, key, agent, targets) {
   agent.sequence++;
@@ -57,17 +68,7 @@ export async function reportCopies(directory, key, agent, targets) {
     checkedAt: new Date().toISOString(),
     targets,
   });
-  const signature = createHmac("sha256", Buffer.from(agent.secret, "hex"))
-    .update(payload)
-    .digest("hex");
-  const r = await fetch(agent.url + "/rest/v1/rpc/backup_copy_report", {
-    method: "POST",
-    headers: { apikey: agent.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ p_payload: payload, p_signature: signature }),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!r.ok || (await r.json()).accepted !== true)
-    throw Error("COPY_REPORT_UNAVAILABLE");
+  await sendBackupReport(agent, "backup_copy_report", "COPY_REPORT_UNAVAILABLE", payload);
 }
 export async function reportDelivery(directory, key, agent, result) {
   agent.sequence++;

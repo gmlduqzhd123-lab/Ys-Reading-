@@ -98,6 +98,23 @@ it("still backs up if status delivery is unavailable, then retries delivery", as
   expect(h.state.lastVerifiedAt).toBeTruthy();
   expect(Date.parse(h.state.nextCheckAt) - now).toBe(15 * 60000);
 });
+it("records a bounded connection and report diagnosis separately", async () => {
+  const h = harness();
+  h.probe.mockRejectedValue(Object.assign(Error("BACKUP_TRANSPORT_UNAVAILABLE"), {
+    diagnostic: { kind: "dns", extra: "private address" },
+  }));
+  h.report.mockRejectedValue(Object.assign(Error("BACKUP_REPORT_UNAVAILABLE"), {
+    diagnostic: { kind: "http", status: 503, extra: "server response" },
+  }));
+  await expect(runBackupAgent(h)).resolves.toMatchObject({
+    ok: false, code: "BACKUP_TRANSPORT_UNAVAILABLE", diagnostic: { kind: "dns" },
+  });
+  expect(h.state).toMatchObject({
+    stage: "scoped_connection", diagnostic: { kind: "dns" },
+    reportDelivered: false, reportDiagnostic: { kind: "http", status: 503 },
+  });
+  expect(JSON.stringify(h.state)).not.toMatch(/private address|server response/);
+});
 it("honors a fresh manual request once through the same scheduled runner", async () => {
   const request = { id: "request1", requestedAt: new Date(now).toISOString() };
   const h = harness(

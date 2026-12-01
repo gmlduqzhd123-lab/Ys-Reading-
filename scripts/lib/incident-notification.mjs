@@ -24,7 +24,7 @@ export function backupIncidentText(code) {
     BACKUP_COPY_STALE:
       "설정된 백업 사본의 보고가 오래됐거나 최신 파일 검증을 확인하지 못했습니다. 운영자 PC의 예약 작업과 저장 장치 연결을 확인해 주세요.",
     CLOUD_RESTORE_OVERDUE:
-      "서버에 암호화 백업은 있지만 최신 파일의 복원 검증이 2시간 이상 지연되었습니다. 운영자 PC의 전원·MCP 인증·예약 복원 검사 결과를 확인해 주세요. 생성 성공을 복원 성공으로 처리하지 않습니다.",
+      "서버 암호화 백업의 최신 파일 복원 검증이 2시간 이상 지연되었습니다. 운영자 PC의 전원·백업 전용 연결 인증·예약 복원 검사 결과를 확인해 주세요.",
     CLOUD_BACKUP_STALE:
       "서버의 독립 암호화 백업을 확인하지 못했습니다. Supabase 예약 작업·백업 작업자·비공개 저장소 상태를 확인해 주세요. PC 백업의 복원 검증과 별도 점검입니다.",
     CLOUD_BACKUP_CHECK_UNAVAILABLE:
@@ -34,9 +34,9 @@ export function backupIncidentText(code) {
     BACKUP_AGENT_OFFLINE:
       "백업 PC의 연결 신호가 2시간 이상 없습니다. PC 전원·Windows 로그인·네트워크·예약 작업을 확인해 주세요. 보고 도구 자체의 중단도 확인해야 합니다.",
     BACKUP_AUTH_REQUIRED:
-      "Codex의 Supabase 연결 인증을 갱신해야 합니다. 운영자 PC에서 Codex의 Supabase MCP를 재인증해 주세요. 인증 복구 후 예약 작업이 누락된 백업과 복원 검사를 자동 실행합니다.",
+      "백업 연결 재인증이 필요합니다. 운영자 PC에서 현재 자동 백업의 전용 인증 상태를 확인해 주세요. 기존 MCP 방식은 Codex 연결을 재인증해 주세요. 연결 회복 후 누락된 백업과 복원 검사를 자동 실행합니다.",
     BACKUP_RETRY_WAIT:
-      "MCP 연결 점검에 실패했습니다. 운영자 PC가 15~60분 간격으로 재시도합니다. 네트워크와 Codex 설치 상태를 확인해 주세요.",
+      "백업 전용 연결을 확인하지 못했습니다. 운영자 PC가 15~60분 간격으로 재시도합니다. 예약 작업 상태에서 실패 단계와 전송 유형을 확인해 주세요.",
     BACKUP_RECOVERY_PENDING:
       "연결은 회복됐지만 새 전체 백업의 복원 검사가 아직 완료되지 않았습니다. 완료 전에는 복구 처리하지 않습니다.",
     BACKUP_STALE:

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { availabilityWorkflowUrl, deliveryDelayMs, githubScheduleStatus } from "./delivery-monitor.mjs";
+import {
+  availabilityDispatchActor as login, availabilityWorkflowUrl, deliveryDelayMs, githubScheduleStatus,
+  isAvailabilityRecoveryPending, reconcileAvailabilityRecovery,
+} from "./delivery-monitor.mjs";
 
-const login = "gmlduqzhd123-lab";
-const pending = new Set(["requesting", "requested", "uncertain", "running"]);
 const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
 
 export function operatorGitHubCredential() {
@@ -36,8 +37,7 @@ export async function recoverDelayedAvailability({
   const lastAttempt = Date.parse(previous?.requestedAt);
   const recentlyRequested = Number.isFinite(lastAttempt) && lastAttempt <= now + 60000 &&
     now - lastAttempt < deliveryDelayMs;
-  const waitingForResult = pending.has(previous?.phase) && Number.isFinite(lastAttempt) &&
-    lastAttempt <= now + 60000;
+  const waitingForResult = isAvailabilityRecoveryPending(previous, now);
   const delayed = githubScheduleStatus(schedule) === "delayed" &&
     ["GITHUB_CHECK_DELAYED", "GITHUB_NOTIFY_FAILED"].includes(delivery.code);
   if (!waitingForResult && (!delayed || recentlyRequested)) return previous ?? null;
@@ -57,16 +57,8 @@ export async function recoverDelayedAvailability({
   }
 
   if (waitingForResult) {
-    const found = runs.find(run => run.event === "workflow_dispatch" && (
-      previous.runId ? run.id === previous.runId :
-        run.id > previous.priorRunId && run.actor?.login === login &&
-        Date.parse(run.created_at) >= lastAttempt - 5000
-    ));
-    if (found) {
-      const phase = found.status === "completed"
-        ? found.conclusion === "success" ? "confirmed" : "failed"
-        : "running";
-      const observed = { ...previous, runId: found.id, phase, checkedAt: new Date(now).toISOString() };
+    const observed = reconcileAvailabilityRecovery(previous, runs, now);
+    if (observed !== previous) {
       save(observed);
       return observed;
     }
@@ -96,11 +88,18 @@ export async function recoverDelayedAvailability({
   try {
     const response = await dispatchFetcher(availabilityWorkflowUrl + "/dispatches", {
       method: "POST",
-      headers: { ...headers, Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify({ ref: "main" }),
+      headers: {
+        ...headers, "X-GitHub-Api-Version": "2026-03-10",
+        Authorization: "Bearer " + token, "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main", return_run_details: true }),
       signal: AbortSignal.timeout(10000), redirect: "error",
     });
     result = { ...reservation, phase: response.ok ? "requested" : response.status < 500 && response.status !== 429 ? "rejected" : "uncertain" };
+    if (response.status === 200) {
+      const id = (await response.json().catch(() => null))?.workflow_run_id;
+      if (Number.isSafeInteger(id) && id > reservation.priorRunId) result.runId = id;
+    }
   } catch {
     result = { ...reservation, phase: "uncertain" };
   }

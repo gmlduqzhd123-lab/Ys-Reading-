@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { DeliveryHealth, DeliveryRecovery } from "@/lib/delivery-health";
 import { formatOperationsDate } from "@/lib/operations";
-import { deliveryLabels, scheduleDelayMinutes } from "../../../scripts/lib/delivery-monitor.mjs";
+import { deliveryLabels, isAvailabilityRecoveryPending, scheduleDelayMinutes } from "../../../scripts/lib/delivery-monitor.mjs";
 
 const labels: Record<string, string> = {
   ...deliveryLabels,
@@ -47,10 +47,12 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
   const deliveryPolling = !!code && pollable.has(code) && pausedCheck !== checkKey;
   const schedulePolling = state?.scheduleStatus === "delayed" || state?.scheduleStatus === "unavailable";
   const pcPolling = !!state?.operatorPc;
+  const recoveryPolling = isAvailabilityRecoveryPending(state?.recovery) &&
+    Date.now() - Date.parse(state?.recovery?.requestedAt ?? "") < 15 * 60000;
   useEffect(() => {
-    if (!deliveryPolling && !schedulePolling && !pcPolling) return;
+    if (!deliveryPolling && !schedulePolling && !pcPolling && !recoveryPolling) return;
     const controller = new AbortController();
-    const fast = deliveryPolling && running;
+    const fast = recoveryPolling || deliveryPolling && running;
     const delay = fast ? 20000 : deliveryPolling || schedulePolling ? 60000 : 300000;
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
@@ -69,10 +71,15 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
           setState(previous => {
             const latest = result.lastSuccessAt ?? result.notifiedAt;
             const known = previous?.lastSuccessAt ?? previous?.notifiedAt;
+            const priorRecovery = previous?.recovery;
+            const keepRecovery = priorRecovery && ["confirmed", "failed"].includes(priorRecovery.phase) &&
+              (!result.recovery || (priorRecovery.requestedAt === result.recovery.requestedAt &&
+                isAvailabilityRecoveryPending(result.recovery)));
             return {
               ...result,
               lastSuccessAt: known && (!latest || Date.parse(known) > Date.parse(latest)) ? known : latest,
               schedule: result.schedule ?? previous?.schedule,
+              recovery: keepRecovery ? priorRecovery : result.recovery,
               operatorPc: {
                 ...result.operatorPc,
                 lastReportedAt: result.operatorPc?.status === "unavailable"
@@ -92,7 +99,7 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     }
     timer = setTimeout(check, delay);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [checkKey, deliveryPolling, schedulePolling, pcPolling, running, runId]);
+  }, [checkKey, deliveryPolling, schedulePolling, pcPolling, recoveryPolling, running, runId]);
   const lastSuccess = state?.lastSuccessAt ?? state?.notifiedAt;
   const recovery = state?.recovery;
   const pc = state?.operatorPc;
@@ -129,7 +136,7 @@ export function DeliveryLiveStatus({ initial }: { initial: DeliveryHealth | null
     <div className="notice">
       <p><strong>운영 PC의 최근 보완 점검</strong></p>
       {recovery ? <>
-        <p>{recoveryLabels[recovery.phase]} · 요청 {formatOperationsDate(recovery.requestedAt)}</p>
+        <p role="status">{recoveryLabels[recovery.phase]} · 요청 {formatOperationsDate(recovery.requestedAt)}</p>
         <p>{recovery.checkedAt ? "결과 확인 " + formatOperationsDate(recovery.checkedAt) : "GitHub 실행 결과 확인 전"}
           {Number.isSafeInteger(recovery.runId) && <>
             {" · "}<a className="text-link"

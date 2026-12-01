@@ -1,5 +1,13 @@
 import Link from "next/link";
 import { formatOperationsDate } from "@/lib/operations";
+const attemptFailures: Record<string, string> = {
+  BACKUP_TRANSPORT_UNAVAILABLE: "백업 연결 응답을 받지 못했어요.",
+  BACKUP_TRANSPORT_FAILED: "서버가 백업 요청을 여러 번 처리하지 못했어요.",
+  BACKUP_PERMISSION_DENIED: "백업 전용 인증의 권한을 확인해 주세요.",
+  SNAPSHOT_READ_FAILED: "백업에 필요한 원본 자료를 읽지 못했어요.",
+  PRIVACY_CHECKPOINT_READ_FAILED: "현재 동의·삭제 정보를 확인하지 못했어요.",
+  BACKUP_RESPONSE_INVALID: "서버의 백업 응답 형식을 확인해 주세요.",
+};
 export interface BackupState {
   asOf: string;
   copies?:{verified_at:string;backup_digest:string;location_kind:string}[];
@@ -24,6 +32,7 @@ export interface BackupState {
 }
 export function OperatorBackupStatus({ state }: { state: BackupState | null }) {
   const copy=state?.copies?.[0],external=copy&&["removable","network"].includes(copy.location_kind),copyFresh=external&&copy.backup_digest===state?.runs[0]?.snapshot_digest&&Date.parse(state!.asOf)-Date.parse(copy.verified_at)<48*3600000;
+  const attempt = state?.attempts?.[0];
   const latest = state?.runs[0],
     stale =
       !latest ||
@@ -52,30 +61,32 @@ export function OperatorBackupStatus({ state }: { state: BackupState | null }) {
             : state.health.code === "BACKUP_TASK_CHECK_UNAVAILABLE" ? "Windows 예약 작업을 점검하지 못했어요. 운영자 PC의 작업 스케줄러를 확인해 주세요."
             : state.health.code === "BACKUP_WATCHDOG_UNAVAILABLE" ? "독립 감시 작업이 없거나 정상 실행되지 않았어요. 설치 도구로 백업·감시 작업을 함께 복구해 주세요."
             : ["BACKUP_AGENT_MISSING","BACKUP_AGENT_OFFLINE"].includes(state.health.code) ? "백업 PC의 보고 신호가 없거나 2시간 이상 지났어요. 기존 백업 검증 시각과 별도로 PC 전원·로그인·예약 작업을 확인해 주세요."
-            : state.health.code === "BACKUP_RETRY_WAIT" ? "연결을 재시도하고 있어요."
+            : state.health.code === "BACKUP_RETRY_WAIT" ? "백업 전용 연결을 재시도하고 있어요. 운영자 PC의 예약 작업 기록에서 실패 단계와 전송 유형을 확인할 수 있어요."
             : state.health.code === "BACKUP_RECOVERY_PENDING" ? "연결 회복 후 새 백업을 검증하고 있어요."
             : state.health.healthy ? "정상" : "백업 상태를 확인해 주세요."}
         </p>
       )}
-      {state?.attempts?.[0] && (
+      {attempt && (
         <p role="status">
           최근 실행:{" "}
-          {state.attempts[0].status === "failed"
-            ? "백업 실패 · 운영자 PC에서 원인을 확인해 주세요."
-            : state.attempts[0].status === "running"
-              ? Date.parse(state.asOf) -
-                  Date.parse(state.attempts[0].started_at) >
+          {attempt.status === "failed"
+            ? (attempt.error_code && Object.hasOwn(attemptFailures, attempt.error_code)
+                ? attemptFailures[attempt.error_code]
+                : "백업 실패 · 운영자 PC에서 원인을 확인해 주세요.")
+            : attempt.status === "running"
+              ? Date.parse(state!.asOf) -
+                  Date.parse(attempt.started_at) >
                 30 * 60000
                 ? "백업 실행 신호가 오래됐어요."
                 : "백업·복원 검사 중"
               : "백업·복원 검사 완료"}{" "}
-          · {formatOperationsDate(state.attempts[0].started_at)}
+          · {formatOperationsDate(attempt.started_at)}
         </p>
       )}
       <p>
         운영자 PC에서 매일 19시에 백업하며 로그인·연결 회복 시 누락분을 실행합니다.
         독립 감시 작업은 15분마다 실제 연결·권한과 백업 예약 작업을 점검하며, 백업 작업도 감시 작업의 실행 상태를 확인합니다. 실패하면 15~60분 간격으로 재시도합니다. PC가 켜져 있고 운영자
-        Windows 계정이 로그인돼 있어야 합니다. 별도 프로젝트 한정 토큰을 비공개 입력 도구로 설정하면 MCP 로그인과 분리할 수 있으며, 미설정 시 기존 Codex 인증을 사용합니다. 복구 키를 별도 암호로 내보내 다른 기기에서 복원할 수 있습니다.
+        Windows 계정이 로그인돼 있어야 합니다. 현재 자동 작업은 책숲 프로젝트 전용 인증을 사용합니다. 복구 키를 별도 암호로 내보내 다른 기기에서 복원할 수 있습니다.
         복구 키 파일과 암호는 서로 다른 안전한 장소에 보관해 주세요.
       </p>
       <p className="notice" role="status">

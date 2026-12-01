@@ -6,6 +6,7 @@ import {
   newMachineToken,
   rotateMachineCredential,
 } from "../scripts/lib/backup-machine.mjs";
+import { readBackupDiagnostic } from "../scripts/lib/backup-diagnostics.mjs";
 const c = {
   projectRef: "rbtqtkjnqtcnljvabisa",
   url: "https://rbtqtkjnqtcnljvabisa.supabase.co",
@@ -41,7 +42,10 @@ it("does not retry permission denial or expose provider diagnostics, and bounds 
     .mockResolvedValue(new Response("private upstream text", { status: 403 }));
   await expect(
     machineTransport(c, { fetcher: denied }).request("health"),
-  ).rejects.toThrow("BACKUP_PERMISSION_DENIED");
+  ).rejects.toMatchObject({
+    message: "BACKUP_PERMISSION_DENIED",
+    diagnostic: { kind: "http", status: 403 },
+  });
   expect(denied).toHaveBeenCalledOnce();
   const fetcher = vi
     .fn()
@@ -54,6 +58,25 @@ it("does not retry permission denial or expose provider diagnostics, and bounds 
     ),
   ).toEqual({ accepted: true });
   expect(fetcher.mock.calls[0][1].body).toBe(fetcher.mock.calls[1][1].body);
+});
+it.each([
+  ["ENOTFOUND", "dns"],
+  ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "tls"],
+  ["UND_ERR_CONNECT_TIMEOUT", "timeout"],
+  ["ECONNRESET", "network"],
+])("maps transport exception %s to a bounded %s diagnosis", async (code, kind) => {
+  const fetcher = vi.fn().mockRejectedValue(new TypeError("sensitive fixture", {
+    cause: Object.assign(Error("upstream fixture"), { code }),
+  }));
+  const failure = await machineTransport(c, { fetcher, sleep: async () => {} }).request("health")
+    .then(() => { throw Error("Expected transport failure"); }, error => error);
+  expect(failure).toMatchObject({
+    message: "BACKUP_TRANSPORT_UNAVAILABLE",
+    diagnostic: { kind },
+  });
+  expect(failure.cause).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(readBackupDiagnostic({ kind, privateText: "sensitive fixture" })).toEqual({ kind });
 });
 it("generates high entropy independent credentials and removes MCP imports from automatic jobs", () => {
   const a = newMachineToken(),

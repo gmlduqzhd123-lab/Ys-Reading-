@@ -12,11 +12,14 @@ import { cloudKey } from "./lib/cloud-key.mjs";
 import { decryptCloud } from "../supabase/functions/_shared/cloud-crypto.mjs";
 import { prepareBackup, verifyRestore } from "./lib/operator-restore.mjs";
 import { registrationDecision } from "./lib/cloud-registration.mjs";
+import { backupTransportError, readBackupDiagnostic } from "./lib/backup-diagnostics.mjs";
 const directory = defaultVault();
 let m;
+let stage = "local_vault";
 try {
   const key = vaultKey(directory, { create: false }),
     derived = cloudKey(key);
+  stage = "scoped_connection";
   m = await nativeMcp();
   if (
     (await m.call("get_project_url", {}))?.url !==
@@ -34,11 +37,13 @@ try {
       JSON.stringify({ ok: true, configured: true, privateKeyExported: false }),
     );
   } else {
+    stage = "cloud_manifest";
     const latest = await m.request("cloud-latest");
     if (!latest) throw Error("CLOUD_BACKUP_MISSING");
     if (latest.verified_at && !process.argv.includes("--force")) {
       console.log(JSON.stringify({ ok: true, skipped: true }));
     } else {
+      stage = "cloud_download";
       const job = await m.request("cloud-download", {
         source: latest.id,
         request: randomUUID(),
@@ -49,10 +54,11 @@ try {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ job: job.id }),
+          redirect: "error",
           signal: AbortSignal.timeout(120000),
         },
-      );
-      if (!response.ok) throw Error("CLOUD_DOWNLOAD_FAILED");
+      ).catch(cause => { throw backupTransportError("CLOUD_DOWNLOAD_FAILED", { cause }); });
+      if (!response.ok) throw backupTransportError("CLOUD_DOWNLOAD_FAILED", { response });
       const raw = await response.text();
       const { createHash } = await import("node:crypto");
       if (createHash("sha256").update(raw).digest("hex") !== latest.digest)
@@ -69,6 +75,7 @@ try {
               "utf8",
             ),
           }));
+      stage = "restore_verification";
       const backup = prepareBackup(value.snapshot, files),
         guard = await m.request("privacy");
       const proof = await verifyRestore(backup, {
@@ -95,6 +102,7 @@ try {
         }),
         { mode: 0o600 },
       );
+      stage = "verification_receipt";
       await m.request("cloud-verified", {
         id: latest.id,
         digest: latest.digest,
@@ -118,6 +126,8 @@ try {
       code: /^[A-Z_]+$/.test(e.message)
         ? e.message
         : "CLOUD_VERIFICATION_FAILED",
+      stage,
+      diagnostic: readBackupDiagnostic(e?.diagnostic),
     }),
   );
   process.exitCode = 1;

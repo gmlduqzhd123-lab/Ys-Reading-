@@ -1,4 +1,6 @@
-// This policy never reads OAuth tokens. A real project-scoped MCP call proves readiness.
+import { readBackupDiagnostic, readBackupStage } from "./backup-diagnostics.mjs";
+
+// This policy never reads OAuth tokens. A project-scoped connection proves readiness.
 const minute = 60000;
 export const safeAgentCode = (value) =>
   [
@@ -49,7 +51,7 @@ export function backupDue(state, now, request) {
     state.needsRecovery === true
   );
 }
-/** @returns {Promise<{skipped?: boolean, ok?: boolean, code?: string, backedUp?: boolean, reportDelivered?: boolean}>} */
+/** @returns {Promise<{skipped?: boolean, ok?: boolean, code?: string, backedUp?: boolean, reportDelivered?: boolean, diagnostic?: {kind: string, status?: number}}> } */
 export async function runBackupAgent({
   state,
   now = Date.now(),
@@ -77,18 +79,24 @@ export async function runBackupAgent({
   async function signal(status, code, phase) {
     state.state = status;
     state.code = code;
+    state.phase = phase;
     state.checkedAt = new Date().toISOString();
     persist();
     try {
       await report(status, code, phase);
       state.reportDelivered = true;
-    } catch {
+      state.reportDiagnostic = null;
+    } catch (error) {
       state.reportDelivered = false;
+      state.reportDiagnostic = readBackupDiagnostic(error?.diagnostic);
     }
     persist();
   }
   async function fail(error, phase) {
     const code = safeAgentCode(error?.message);
+    const diagnostic = readBackupDiagnostic(error?.diagnostic);
+    state.stage = readBackupStage(error?.stage) ?? (phase === "probe" ? "scoped_connection" : null);
+    state.diagnostic = diagnostic;
     state.failures = Math.min(10, (state.failures || 0) + 1);
     state.needsRecovery = true;
     state.nextCheckAt = new Date(
@@ -111,7 +119,7 @@ export async function runBackupAgent({
       code,
       phase,
     );
-    return { ok: false, code };
+    return diagnostic ? { ok: false, code, diagnostic } : { ok: false, code };
   }
   try {
     await probe();
@@ -119,6 +127,8 @@ export async function runBackupAgent({
     return fail(e, "probe");
   }
   state.failures = 0;
+  state.diagnostic = null;
+  state.stage = null;
   await signal("ready", "OK", "probe");
   if (due) {
     state.needsRecovery = true;

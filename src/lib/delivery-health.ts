@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseConfig } from "./supabase/config";
-import { githubScheduleStatus, probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
+import { githubScheduleStatus, probeAvailabilityRecovery, probeGithubDelivery, probeGithubSchedule } from "../../scripts/lib/delivery-monitor.mjs";
 export type DeliveryRecovery = {
   phase: "requesting" | "requested" | "uncertain" | "running" | "confirmed" | "failed" | "rejected" | "authorization_unavailable";
   requestedAt: string;
@@ -71,12 +71,14 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
       const scheduleSource = usePc ? "operator-pc" : remote ? "server-github" : null;
       return { schedule, scheduleSource, scheduleStatus: githubScheduleStatus(schedule) };
     });
+  const recoveryProbe: Promise<DeliveryRecovery | null> =
+    probeAvailabilityRecovery(local?.recovery ?? null, { now, fetcher: githubFetcher(20) });
   if (local && freshLocal && local.code === "OK" && (!pendingRun || (local.runId ?? 0) >= pendingRun))
-    return { ...local, operatorPc, source: "operator-pc", ...await scheduleProbe };
+    return { ...local, operatorPc, source: "operator-pc", ...await scheduleProbe, recovery: await recoveryProbe };
 
   const revalidate = pendingRun || local?.code === "GITHUB_CHECK_RUNNING" ? 20 : freshLocal ? 60 : 300;
-  const [result, schedule] = await Promise.all([
-    probeGithubDelivery({ now, fetcher: githubFetcher(revalidate) }), scheduleProbe,
+  const [result, schedule, recovery] = await Promise.all([
+    probeGithubDelivery({ now, fetcher: githubFetcher(revalidate) }), scheduleProbe, recoveryProbe,
   ]);
   if (
     local && freshLocal && !pendingRun &&
@@ -86,6 +88,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     return {
       ...local,
       operatorPc,
+      recovery,
       source: "operator-pc",
       ...schedule,
       ...(result.runId === null ? { refreshCode: result.code } : {}),
@@ -105,7 +108,7 @@ export async function deliveryHealth(pendingRun?: number): Promise<DeliveryHealt
     observedAt: new Date(now).toISOString(),
     notifiedAt: previousRun ? null : result.notifiedAt,
     lastSuccessAt,
-    recovery: local?.recovery ?? null,
+    recovery,
     operatorPc,
     ...schedule,
     ...(refreshCode ? { refreshCode } : {}),

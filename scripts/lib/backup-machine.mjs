@@ -9,6 +9,7 @@ import {
   projectRef,
 } from "./operator-vault.mjs";
 import { acquireBackupLock } from "./backup-lock.mjs";
+import { backupTransportError } from "./backup-diagnostics.mjs";
 export const machineFile = "backup-machine.bfcredential";
 export const newMachineToken = () => "bfm1_" + randomBytes(32).toString("hex");
 export const machineTokenHash = (t) =>
@@ -70,8 +71,8 @@ export function machineTransport(
           cache: "no-store",
           signal: AbortSignal.timeout(55000),
         });
-      } catch {
-        if (attempt === 2) throw Error("BACKUP_TRANSPORT_UNAVAILABLE");
+      } catch (cause) {
+        if (attempt === 2) throw backupTransportError("BACKUP_TRANSPORT_UNAVAILABLE", { cause });
       }
       if (r?.ok) {
         try {
@@ -81,12 +82,13 @@ export function machineTransport(
         }
       }
       if (r && ![408, 429, 500, 502, 503, 504].includes(r.status))
-        throw Error(
+        throw backupTransportError(
           r.status === 401 || r.status === 403
             ? "BACKUP_PERMISSION_DENIED"
             : "BACKUP_REQUEST_REJECTED",
+          { response: r },
         );
-      if (attempt === 2) throw Error("BACKUP_TRANSPORT_FAILED");
+      if (attempt === 2) throw backupTransportError("BACKUP_TRANSPORT_FAILED", { response: r });
       await sleep(500 * 2 ** attempt);
     }
   }

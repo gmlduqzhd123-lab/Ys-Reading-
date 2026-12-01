@@ -12,6 +12,7 @@ import {
 } from "./lib/operator-vault.mjs";
 import { prepareBackup, verifyRestore } from "./lib/operator-restore.mjs";
 import { acquireBackupLock } from "./lib/backup-lock.mjs";
+import { readBackupDiagnostic } from "./lib/backup-diagnostics.mjs";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const quote = (s) => "'" + String(s).replaceAll("'", "''") + "'";
 let mcp;
@@ -19,6 +20,7 @@ let projectVerified = false;
 let lockFile;
 let ownsLock = false;
 let releaseLock;
+let stage = "local_vault";
 const attemptId = randomUUID(),
   attemptStarted = new Date().toISOString();
 let attemptDirectory;
@@ -48,6 +50,7 @@ try {
       throw Error("BACKUP_PATH_INVALID");
     backup = decryptBackup(fs.readFileSync(file, "utf8"), key);
   } else {
+    stage = "scoped_connection";
     mcp = await nativeMcp();
     const check = await mcp.call("get_project_url", {});
     const url =
@@ -65,6 +68,7 @@ try {
       started: attemptStarted,
       status: "running",
     });
+    stage = "snapshot";
     const snapshot = await mcp.request("snapshot");
     if (!snapshot) throw Error("SNAPSHOT_READ_FAILED");
     const files = fs
@@ -78,6 +82,7 @@ try {
         ),
       }));
     backup = prepareBackup(snapshot, files);
+    stage = "privacy_checkpoint";
     const checkpoint = await mcp.request("privacy");
     if (!checkpoint) throw Error("PRIVACY_CHECKPOINT_READ_FAILED");
     fs.writeFileSync(
@@ -85,6 +90,7 @@ try {
       encryptBackup({ projectRef, checkpoint }, key),
       { mode: 0o600 },
     );
+    stage = "archive_write";
     file = path.join(
       directory,
       `${new Date().toISOString().replace(/[:.]/g, "-")}.bfbak`,
@@ -94,6 +100,7 @@ try {
       mode: 0o600,
     });
   }
+  stage = "restore_verification";
   const restored = await verifyRestore(
     decryptBackup(fs.readFileSync(file, "utf8"), key),
     fs.existsSync(path.join(directory, "privacy-current.bfguard"))
@@ -122,6 +129,7 @@ try {
     JSON.stringify(report, null, 2),
     { mode: 0o600 },
   );
+  stage = "verification_receipt";
   if (mcp)
     await mcp.request("receipt", {
       id: randomUUID(),
@@ -178,6 +186,7 @@ try {
   const code = /^[A-Z0-9_]+$/.test(error.message ?? "")
     ? error.message
     : "BACKUP_FAILED";
+  const failure = { ok: false, code, stage, diagnostic: readBackupDiagnostic(error?.diagnostic) };
   if (ownsLock && attemptDirectory) {
     const event = {
       id: attemptId,
@@ -206,16 +215,12 @@ try {
     const directory = defaultVault();
     if (ownsLock && fs.existsSync(directory))
       fs.writeFileSync(
-        path.join(directory, "latest-status.json"),
-        JSON.stringify({
-          ok: false,
-          code,
-          checkedAt: new Date().toISOString(),
-        }),
+        path.join(directory, "backup-last-failure.json"),
+        JSON.stringify({ ...failure, checkedAt: new Date().toISOString() }),
         { mode: 0o600 },
       );
   } catch {}
-  console.error(JSON.stringify({ ok: false, code }));
+  console.error(JSON.stringify(failure));
   process.exitCode = 1;
 } finally {
   mcp?.close();

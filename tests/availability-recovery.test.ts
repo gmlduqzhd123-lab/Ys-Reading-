@@ -17,7 +17,7 @@ it("requests the owned availability workflow only once before confirming its act
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ phase: "requesting", priorRunId: 100 }));
     expect(url).toBe(availabilityWorkflowUrl + "/dispatches");
     expect(init?.method).toBe("POST");
-    expect(JSON.parse(String(init?.body))).toEqual({ ref: "main" });
+    expect(JSON.parse(String(init?.body))).toEqual({ ref: "main", return_run_details: true });
     return new Response(null, { status: 204 });
   });
   const options = {
@@ -40,6 +40,23 @@ it("requests the owned availability workflow only once before confirming its act
   });
   expect(confirmed).toMatchObject({ phase: "confirmed", runId: 101 });
   expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("stores the exact run ID returned by dispatch and ignores a newer manual run", async () => {
+  const options = {
+    schedule, delivery: delay, previous: null, save: vi.fn(), now,
+    getCredential: () => "fixture-sign-in", fetcher: list(oldRun),
+    dispatchFetcher: vi.fn(async () => Response.json({ workflow_run_id: 101 })),
+  };
+  const requested = await recoverDelayedAvailability(options);
+  expect(requested).toMatchObject({ phase: "requested", runId: 101 });
+  const run = { ...oldRun, event: "workflow_dispatch", actor: { login: "gmlduqzhd123-lab" },
+    created_at: new Date(now + 10000).toISOString() };
+  expect(await recoverDelayedAvailability({
+    ...options, previous: requested, now: now + 60000,
+    fetcher: list({ ...run, id: 102 }, { ...run, id: 101, conclusion: "failure" }, oldRun),
+  })).toMatchObject({ phase: "failed", runId: 101 });
+  expect(options.dispatchFetcher).toHaveBeenCalledTimes(1);
 });
 
 it("skips an active check or a success that arrived between probes", async () => {

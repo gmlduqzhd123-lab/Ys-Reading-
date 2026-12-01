@@ -35,6 +35,36 @@ export const deliveryLabels = {
 const repo = "gmlduqzhd123-lab/Ys-Reading-";
 const availabilityRuns = "/actions/workflows/availability.yml/runs";
 export const availabilityWorkflowUrl = "https://api.github.com/repos/" + repo + "/actions/workflows/availability.yml";
+export const availabilityDispatchActor = "gmlduqzhd123-lab";
+const pendingRecovery = new Set(["requesting", "requested", "uncertain", "running"]);
+const pendingRun = new Set(["queued", "waiting", "pending", "requested", "in_progress"]);
+
+export function isAvailabilityRecoveryPending(recovery, now = Date.now()) {
+  const requestedAt = Date.parse(recovery?.requestedAt ?? "");
+  return pendingRecovery.has(recovery?.phase) && Number.isFinite(requestedAt) && requestedAt <= now + 60000;
+}
+
+export function reconcileAvailabilityRecovery(recovery, runs, now = Date.now()) {
+  if (!isAvailabilityRecoveryPending(recovery, now)) return recovery;
+  const requestedAt = Date.parse(recovery.requestedAt);
+  const matches = runs.filter(run => {
+    if (run.head_branch !== "main" || run.event !== "workflow_dispatch" ||
+      !Number.isSafeInteger(run.id) || run.id < 1) return false;
+    if (recovery.runId) return run.id === recovery.runId;
+    // Legacy receipts and lost dispatch replies lack a run ID. A narrow
+    // creation window and a unique candidate avoid attributing later runs.
+    const createdAt = Date.parse(run.created_at ?? "");
+    return run.actor?.login === availabilityDispatchActor &&
+      run.id > (recovery.priorRunId ?? 0) &&
+      createdAt >= requestedAt - 5000 && createdAt <= Math.min(requestedAt + 120000, now + 60000);
+  });
+  if (matches.length !== 1) return recovery;
+  const run = matches[0];
+  const phase = run.status === "completed" && typeof run.conclusion === "string"
+    ? run.conclusion === "success" ? "confirmed" : "failed"
+    : pendingRun.has(run.status) ? "running" : null;
+  return phase ? { ...recovery, runId: run.id, phase, checkedAt: new Date(now).toISOString() } : recovery;
+}
 
 async function getGithubData(path, fetcher) {
   const r = await fetcher("https://api.github.com/repos/" + repo + path, {
@@ -48,6 +78,16 @@ async function getGithubData(path, fetcher) {
     throw Error("GITHUB_RATE_LIMITED");
   if (!r.ok) throw Error("GITHUB_STATUS_UNAVAILABLE");
   return r.json();
+}
+
+export async function probeAvailabilityRecovery(recovery, { fetcher = fetch, now = Date.now() } = {}) {
+  if (!isAvailabilityRecoveryPending(recovery, now)) return recovery;
+  try {
+    const data = await getGithubData(availabilityRuns + "?branch=main&event=workflow_dispatch&per_page=20", fetcher);
+    return Array.isArray(data.workflow_runs) ? reconcileAvailabilityRecovery(recovery, data.workflow_runs, now) : recovery;
+  } catch {
+    return recovery;
+  }
 }
 
 export async function probeGithubSchedule({ fetcher = fetch, now = Date.now() } = {}) {

@@ -18,6 +18,7 @@ import {
 import { copyTarget } from "./lib/copy-report.mjs";
 import { inspectBackupTask } from "./lib/backup-task-inspector.mjs";
 import { signalWatchdogFailure } from "./lib/backup-watchdog.mjs";
+import { readBackupDiagnostic, readBackupStage } from "./lib/backup-diagnostics.mjs";
 const directory = defaultVault(),
   stateFile = path.join(directory, "agent-state.json");
 const read = (file) => {
@@ -108,7 +109,10 @@ try {
         );
       } catch {}
       if (r.status !== 0 || value?.ok !== true || value.verified !== true)
-        throw Error(value?.code || "BACKUP_RUN_FAILED");
+        throw Object.assign(Error(value?.code || "BACKUP_RUN_FAILED"), {
+          stage: readBackupStage(value?.stage),
+          diagnostic: readBackupDiagnostic(value?.diagnostic),
+        });
       return { ok: true, verified: true };
     },
   });
@@ -116,7 +120,8 @@ try {
   // sees the last verified copy and local failure state; never claim delivery.
   let copyExit = 0,
     mirrorExit = 0,
-    copyReported = true;
+    copyReported = true,
+    copyReportDiagnostic = null;
   const copyConfigured = fs.existsSync(
       path.join(directory, "backup-copy.bfconfig"),
     ),
@@ -193,13 +198,15 @@ try {
   ];
   try {
     await reportCopies(directory, key, agent, targets);
-  } catch {
+  } catch (error) {
     copyReported = false;
+    copyReportDiagnostic = readBackupDiagnostic(error?.diagnostic);
   }
   fs.writeFileSync(
     path.join(directory, "copy-report-status.json"),
     JSON.stringify({
       reported: copyReported,
+      diagnostic: copyReportDiagnostic,
       targets,
       checkedAt: new Date().toISOString(),
     }),
@@ -209,6 +216,33 @@ try {
   // successful backup must not hide a missing or broken watchdog. Both tasks
   // share agent.lock so signed report sequence numbers cannot race.
   const watchdog = inspectBackupTask("watchdog");
+  const watchdogReport = read(path.join(directory, "watchdog-status.json"));
+  const stages = {
+    primary: {
+      state: result.skipped ? "skipped" : result.ok === false ? "failed" : result.backedUp ? "verified" : "checked",
+      stage: readBackupStage(state.stage),
+      diagnostic: readBackupDiagnostic(state.diagnostic),
+      reportDelivered: state.reportDelivered ?? null,
+      reportDiagnostic: readBackupDiagnostic(state.reportDiagnostic),
+    },
+    cloudRestore: {
+      state: cloudRun.status !== 0 || cloudResult?.ok !== true
+        ? "failed" : cloudResult.skipped ? "previously_verified" : cloudResult.verified ? "verified" : "checked",
+      stage: readBackupStage(cloudResult?.stage),
+      diagnostic: readBackupDiagnostic(cloudResult?.diagnostic),
+    },
+    copies: {
+      targets: targets.map(({ kind, state }) => ({ kind, state })),
+      reportDelivered: copyReported,
+      reportDiagnostic: copyReportDiagnostic,
+    },
+    watchdog: {
+      taskCode: watchdog.code,
+      lastCheck: watchdogReport?.skipped === true ? "skipped"
+        : watchdogReport?.healthy === true ? "checked"
+          : watchdogReport ? "issue" : "unavailable",
+    },
+  };
   await signalWatchdogFailure({
     state,
     code: watchdog.code,
@@ -228,29 +262,29 @@ try {
     cloudResult?.ok === true &&
     copyReported &&
     !targets.some((t) => t.configured && t.state !== "verified");
-  fs.writeFileSync(
-    path.join(directory, "scheduled-status.json"),
-    JSON.stringify({
-      ...result,
-      ok: taskOk,
-      checkedAt: new Date().toISOString(),
-      state: state.state,
-      code: state.code,
-      watchdogCode: watchdog.code,
-    }),
-    { mode: 0o600 },
-  );
+  const status = {
+    ...result,
+    ok: taskOk,
+    checkedAt: new Date().toISOString(),
+    state: state.state,
+    code: state.code,
+    watchdogCode: watchdog.code,
+    stages,
+  };
+  fs.writeFileSync(path.join(directory, "scheduled-status.json"), JSON.stringify(status), { mode: 0o600 });
+  console.log(JSON.stringify(status));
   process.exitCode = taskOk ? 0 : 1;
 } catch (e) {
   const code = /^[A-Z][A-Z_]{1,79}$/.test(e?.message ?? "")
     ? e.message
     : "BACKUP_RUNNER_UNAVAILABLE";
-  fs.writeFileSync(
-    path.join(directory, "scheduled-status.json"),
-    JSON.stringify({ ok: false, code, checkedAt: new Date().toISOString() }),
-    { mode: 0o600 },
-  );
-  process.exitCode = code === "BACKUP_ALREADY_RUNNING" ? 0 : 1;
+  const skipped = code === "BACKUP_ALREADY_RUNNING";
+  const status = { ok: false, skipped, code, checkedAt: new Date().toISOString() };
+  // Do not replace proof of the active run with a concurrent no-op.
+  if (!skipped)
+    fs.writeFileSync(path.join(directory, "scheduled-status.json"), JSON.stringify(status), { mode: 0o600 });
+  console.log(JSON.stringify(status));
+  process.exitCode = skipped ? 0 : 1;
 } finally {
   release?.();
 }
