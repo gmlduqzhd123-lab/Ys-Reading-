@@ -9,15 +9,23 @@ import AxeBuilder from "@axe-core/playwright";
 import { watchBrowserErrors } from "./browser-errors";
 const f = JSON.parse(fs.readFileSync("e2e/.runtime/fixtures.json", "utf8"));
 async function login(p: Page, id: string, password: string) {
+  await p.bringToFront();
   await p.goto("/login");
   await p
     .getByLabel("학생 아이디 또는 선생님 이메일", { exact: true })
     .fill(id);
   await p.getByLabel("비밀번호", { exact: true }).fill(password);
+  // Finish the first hub poll before the test leaves the document.
+  const initialPoll = p.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/learning-changes" &&
+    response.request().method() === "GET");
   await p
     .getByRole("button", { name: "내 교실로 들어가기", exact: true })
     .click();
   await expect(p).toHaveURL(/\/hub/);
+  const poll = await initialPoll;
+  expect(poll.ok()).toBe(true);
+  expect(await poll.json()).toHaveProperty("token", expect.any(String));
 }
 async function persistedDraft(
   p: Page,
@@ -209,7 +217,7 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await student.goto(path("today"));
   const readyMenu = await menuBeforeResume;
   expect(readyMenu.ok()).toBe(true);
-  await readyMenu.finished();
+  expect(await readyMenu.json()).toMatchObject({ role: "student", classroom: cls });
   await actionable.getByRole("link", { name: "쓰던 답안 이어 쓰기", exact: true }).click();
   await expect(student).toHaveURL(new RegExp("/classroom/activity/" + activityId + "\\?resume=1$"));
   await expect(activity.locator("textarea").first()).toHaveValue(responseText);
@@ -252,13 +260,20 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await expect(receipt.getByText(/서버에서 1번째 제출을 확인했어요/)).toBeVisible();
   const receiptPage = await receiptRefresh;
   expect(receiptPage.ok()).toBe(true);
-  await receiptPage.finished();
+  await expect(receipt.getByRole("button", { name: "제출 결과 확인", exact: true })).toHaveCount(0);
+  await expect(activity.getByText("나의 1번째 제출 · 선생님 확인 대기", { exact: true })).toBeVisible();
+  expect(await student.evaluate(() => Object.keys(sessionStorage)
+    .filter(key => key.startsWith("bookforest.submission-recovery:workshop-v1:")))).toEqual([]);
   errors[1].phase("student-submitted-activity-overview");
   const refreshedMenu = navigationResponse();
-  await student.goto(path("today"));
+  await student.getByRole("link", { name: "수업 공방으로", exact: true }).click();
+  await expect(student).toHaveURL(url => url.pathname === "/classroom" &&
+    url.searchParams.get("classroom") === cls);
   await expect(actionable).toHaveCount(0);
   await expect(submitted.getByRole("link", { name: "내 답안 보기", exact: true })).toBeVisible();
-  expect((await refreshedMenu).ok()).toBe(true);
+  const menu = await refreshedMenu;
+  expect(menu.ok()).toBe(true);
+  expect(await menu.json()).toMatchObject({ role: "student", classroom: cls });
   await teacher.reload();
   const feedback = teacher.getByRole("textbox", {
     name: "CI 공방 학생에게 피드백",
