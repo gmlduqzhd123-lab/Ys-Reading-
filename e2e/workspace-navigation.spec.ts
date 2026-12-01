@@ -45,14 +45,27 @@ test("initial password setup returns to the original mission", async ({ page, ru
   await expect(page).toHaveURL(/\/login\?/);
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
   runtimeCheck.phase("recover-failed-login-request");
-  let failLogin = true;
-  await page.route(url => url.pathname === "/login", async route => {
-    if (!failLogin || route.request().method() !== "POST") return route.continue();
-    failLogin = false;
-    await route.fulfill({ status: 503, contentType: "text/plain", body: "CI connection interrupted" });
+  await expect(page.getByRole("button", { name: "내 교실로 들어가기", exact: true })).toBeEnabled();
+  await page.evaluate(() => {
+    const browserFetch = window.fetch;
+    window.fetch = (input, init) => {
+      const request = input instanceof Request ? input : undefined;
+      const url = new URL(request?.url ?? String(input), location.href);
+      const method = init?.method ?? request?.method ?? "GET";
+      const headers = new Headers(init?.headers ?? request?.headers);
+      if (url.origin !== location.origin || url.pathname !== "/login" || method !== "POST" || !headers.has("next-action"))
+        return browserFetch(input, init);
+      window.fetch = browserFetch;
+      performance.mark("fixture-interrupted-login");
+      return Promise.resolve(new Response("CI connection interrupted", {
+        status: 503,
+        headers: { "Content-Type": "text/plain" },
+      }));
+    };
   });
   await enter(page, student.loginId, student.password);
   await expect(page.getByRole("alert").filter({ hasText: "로그인 응답을 확인하지 못했어요." })).toBeVisible();
+  expect(await page.evaluate(() => performance.getEntriesByName("fixture-interrupted-login").length)).toBe(1);
   await expect(page.getByLabel("학생 아이디 또는 선생님 이메일", { exact: true })).toHaveValue(student.loginId);
   await expect(page.getByLabel("비밀번호", { exact: true })).toHaveValue("");
   expect(new URL(page.url()).searchParams.get("next")).toBe(mission);
