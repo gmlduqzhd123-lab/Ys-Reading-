@@ -18,6 +18,7 @@ jobs:
         shell: powershell
         run: ./tests/backup-launcher.test.ps1
   check:
+    name: ${{ github.event_name == 'push' && 'check' || 'check (pull request)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

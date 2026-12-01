@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bookforest-browser-${{ github.ref }}
+  group: bookforest-browser-${{ github.ref }}-${{ github.event_name == 'push' && 'deployment' || 'validation' }}
   cancel-in-progress: true
 jobs:
   isolated-classroom:
+    name: ${{ github.event_name == 'push' && 'isolated-classroom' || format('isolated-classroom ({0})', github.event_name) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -32,7 +33,14 @@ jobs:
       - name: Verify database and worker compatibility
         run: node scripts/check-release-contract.mjs
       - run: npm run build
-      - run: npx playwright install --with-deps chromium webkit
+      - name: Install Playwright browsers and Linux dependencies
+        timeout-minutes: 10
+        run: |
+          if timeout --kill-after=15s 4m npx --no-install playwright install --with-deps chromium webkit; then
+            exit 0
+          fi
+          echo '::warning::Playwright setup failed or exceeded four minutes. Retrying once.'
+          timeout --kill-after=15s 4m npx --no-install playwright install --with-deps chromium webkit
       - name: Verify classroom and teacher journey
         id: classroom
         run: npx playwright test --project chromium
