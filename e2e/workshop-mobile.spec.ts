@@ -3,9 +3,11 @@ import {
   expect,
   type Page,
   type BrowserContextOptions,
+  type Request as PlaywrightRequest,
 } from "@playwright/test";
 import fs from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
+import { createClient } from "@supabase/supabase-js";
 import { watchBrowserErrors } from "./browser-errors";
 const f = JSON.parse(fs.readFileSync("e2e/.runtime/fixtures.json", "utf8"));
 async function login(p: Page, id: string, password: string) {
@@ -184,12 +186,22 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
     .getByRole("button", { name: "오늘 독서 기록 저장", exact: true })
     .click();
   await expect(quick.getByText(/독서 기록을 저장했어요/)).toBeVisible();
+  const listDraftRequests: string[] = [];
+  const trackDraftRead = (request: PlaywrightRequest) => {
+    if (new URL(request.url()).pathname === "/api/classroom/draft") listDraftRequests.push(request.method());
+  };
+  student.on("request", trackDraftRead);
   await student
     .getByRole("link", { name: "우리 반 활동", exact: true })
     .click();
   const activity = student.locator("#activities .tool-card").filter({
     has: student.getByRole("heading", { name: title, exact: true }),
   });
+  await expect(activity.getByText("미제출", { exact: true })).toBeVisible();
+  await expect(activity.locator("textarea")).toHaveCount(0);
+  expect(listDraftRequests).toEqual([]);
+  student.off("request", trackDraftRead);
+  await activity.getByRole("link", { name: "활동 시작 · " + title, exact: true }).click();
   await expect(activity.locator("textarea")).toHaveCount(3);
   await expect(activity.locator("textarea").first()).toBeEnabled();
   errors.forEach((check) => check.phase("activity-offline"));
@@ -564,6 +576,58 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await expect(
     parent.getByText(/공유 기간이 끝났거나 해제된 링크/),
   ).toBeVisible();
+
+  errors[1].phase("student-quiz-question-focus-and-draft-list");
+  const quizTitle = "CI 모바일 질문 이동";
+  const quizQuestions = [
+    { id: "q1", label: "물은 누가 주었나요?", options: ["아이", "돌"] },
+    { id: "q2", label: "씨앗은 무엇이 되었나요?", options: ["나무", "바람"] },
+    { id: "q3", label: "무엇을 배웠나요?", options: ["돌봄", "무관심"] },
+  ].map(q => ({ ...q, kind: "choice", answer: 0, explanation: "활동에서 내용을 확인합니다." }));
+  const quizTeacher = createClient(f.url, f.key, { auth: { persistSession: false } });
+  expect((await quizTeacher.auth.signInWithPassword({
+    email: f.accounts[1].email, password: f.accounts[1].password,
+  })).error).toBeNull();
+  const templateResult = await quizTeacher.rpc("classroom_tool_command", {
+    p_classroom: cls, p_command: "template_save", p_request: crypto.randomUUID(),
+    p_payload: { title: quizTitle, instructions: "문제를 차례대로 풀어요.", kind: "quiz", questions: quizQuestions, revision: 0 },
+  });
+  expect(templateResult.error).toBeNull();
+  const assignedQuiz = await quizTeacher.rpc("classroom_tool_command", {
+    p_classroom: cls, p_command: "activity_assign", p_request: crypto.randomUUID(),
+    p_payload: { template: templateResult.data.id, revision: 1, confirmed: true, dueAt: "" },
+  });
+  expect(assignedQuiz.error).toBeNull();
+  const quizMenu = navigationResponse();
+  await student.goto(path("activities"));
+  expect(await (await quizMenu).json()).toMatchObject({ role: "student", classroom: cls });
+  const quizCard = student.locator("#activities .tool-card").filter({
+    has: student.getByRole("heading", { name: quizTitle, exact: true }),
+  });
+  await quizCard.getByRole("link", { name: "활동 시작 · " + quizTitle, exact: true }).click();
+  await quizCard.getByRole("radio", { name: "아이", exact: true }).check();
+  await quizCard.getByRole("button", { name: "다음 생각 다리", exact: true }).click();
+  const stepStatus = quizCard.getByRole("status").filter({ hasText: "생각 다리 2 / 3" });
+  const secondQuestion = quizCard.locator("legend").filter({ hasText: quizQuestions[1].label });
+  await expect(stepStatus).toBeVisible();
+  await expect(secondQuestion).toBeFocused();
+  await persistedDraft(student, f.workshop.student.id, "answer", {
+    classroom: cls, activity: assignedQuiz.data.id, version: 0,
+  }, { answers: { q1: 0 }, step: 1 });
+  const listMenu = navigationResponse();
+  await student.goto(path("activities") + "&activityStatus=draft");
+  expect(await (await listMenu).json()).toMatchObject({ role: "student", classroom: cls });
+  await expect(student.getByRole("combobox", { name: "배부 활동 상태" })).toHaveValue("draft");
+  await expect(activity).toHaveCount(0);
+  await quizCard.getByRole("link", { name: "쓰던 답안 이어 쓰기 · " + quizTitle, exact: true }).click();
+  await expect(stepStatus).toBeVisible();
+  await expect(secondQuestion).toBeFocused();
+  await quizCard.getByRole("button", { name: "앞 문제", exact: true }).click();
+  await expect(quizCard.locator("legend").filter({ hasText: quizQuestions[0].label })).toBeFocused();
+  await expect(quizCard.getByRole("radio", { name: "아이", exact: true })).toBeChecked();
+  await persistedDraft(student, f.workshop.student.id, "answer", {
+    classroom: cls, activity: assignedQuiz.data.id, version: 0,
+  }, { answers: { q1: 0 }, step: 0 });
   await student.goto(path("discoveries"));
   for (const p of [teacher, student, parent]) {
     expect(

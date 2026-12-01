@@ -2,10 +2,9 @@ import Link from "next/link";
 import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import { ClassroomWorkshop } from "@/components/classroom/workshop";
-import type { ClassroomToolState } from "@/lib/classroom-tools";
 import { z } from "zod";
 import { quizAiReady } from "@/lib/quiz-config";
-import { loadWorkshopLists } from "@/lib/load-workshop";
+import { loadWorkshopLists, type WorkshopContext } from "@/lib/load-workshop";
 import { workshopSection } from "@/lib/workshop-operations";
 import { pageDestination } from "@/lib/login-entry";
 export const metadata = { title: "수업 공방 · 매일 읽는 책숲" };
@@ -48,27 +47,26 @@ export default async function ClassroomPage({
         <Link href="/classroom">담당 학급으로 돌아가기</Link>
       </div>
     );
-  const page = Math.max(1, Math.min(10000, Number(params.page) || 1)),
+  const student = p.role === "student",
+    page = Math.max(1, Math.min(10000, Number(params.page) || 1)),
     query = (params.q ?? "").slice(0, 100),
-    r = await c.rpc("classroom_tool_state", {
-      p_classroom: selected,
-      p_query: "",
-      p_page: 1,
-    });
+    r = student
+      ? await c.rpc("student_workshop_context", { p_classroom: selected })
+      : await c.rpc("classroom_tool_state", { p_classroom: selected, p_query: "", p_page: 1 });
   if (r.error)
     throw Error("수업 공방에 연결하지 못했어요. 잠시 후 다시 열어 주세요.");
   const state = await loadWorkshopLists(
     c,
-    r.data as ClassroomToolState,
+    r.data as WorkshopContext,
     params,
-    p.role === "student",
+    student,
   );
   return (
     <div className="page-shell">
       <ClassroomWorkshop
         key={selected + ":" + JSON.stringify(params)}
         owner={p.id}
-        student={p.role === "student"}
+        student={student}
         state={state}
         section={workshopSection(params.section)}
         params={params}

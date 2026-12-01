@@ -203,6 +203,91 @@ it("ranks across the classroom before applying the small today's-activity card l
   expect(JSON.stringify(result)).not.toContain("이어서 쓸 답안");
   await rejects(() => one("select public.student_workshop_activities($1) v",[c2]), "BF_FORBIDDEN");
 });
+
+it("pages activity summaries by the active student's latest status and private current-version draft", async () => {
+  await db.exec("reset role");
+  const add = async (title: string, days: number, active = true, cls = c) => (
+    await one(`insert into private.class_activities(classroom_id,snapshot,active,created_at)
+      values($1,$2::jsonb || jsonb_build_object('title',$3::text),$4,now()-$5*interval '1 day')
+      returning id`, [cls, worksheet, title, active, days])
+  ).id as string;
+  const oldDraft = await add("오래된 SPECIFIC 초안", 6);
+  const revision = await add("고쳐쓰기", 2);
+  const submitted = await add("확인 대기", 2, false);
+  const completed = await add("완료", 2);
+  const closed = await add("마감된 미제출", 2, false);
+  const unsubmitted = await add("내가 아직 제출 안 함", 2);
+  const expiredDraft = await add("기한 지난 초안", 2);
+  const foreign = await add("다른 학급", 2, true, c2);
+  await db.query(`insert into private.class_activities(classroom_id,snapshot)
+    select $1,$2::jsonb from generate_series(1,35)`, [c, worksheet]);
+  await db.query(`insert into private.activity_answers(activity_id,student_id,version,answers,status) values
+    ($1,$5,1,'{"q1":"제출 원기록"}','revision_requested'),
+    ($2,$5,1,'{}','submitted'),
+    ($3,$5,1,'{}','submitted'),($3,$5,2,'{}','completed'),
+    ($4,$6,1,'{}','completed')`, [revision, submitted, completed, unsubmitted, s, peer]);
+  await db.query(`insert into private.paper_activity_checks(activity_id,student_id,teacher_id,note) values
+    ($1,$2,$4,'내 종이 활동 기록'),($1,$3,$4,'다른 학생 종이 활동')`, [revision, s, peer, t]);
+  await db.query(`insert into private.classroom_work_drafts(owner_id,classroom_id,scope,context,payload,revision,updated_at)
+    select d.owner_id,$1::uuid,'answer',jsonb_build_object('classroom',$1::uuid,'activity',d.activity,'version',d.version),
+      '{"answers":{"q1":"비공개 초안 본문"},"step":0}',1,now()-d.ago
+    from (values
+      ($2::uuid,$3::uuid,0,interval '6 days'),
+      ($2::uuid,$4::uuid,0,interval '1 day'),
+      ($5::uuid,$4::uuid,0,interval '1 day'),
+      ($2::uuid,$6::uuid,0,interval '8 days')
+    ) d(owner_id,activity,version,ago)`, [c, s, oldDraft, revision, peer, expiredDraft]);
+  const page = async (status = "all", number = 1, q = "", cls = c) => (
+    await one("select public.student_workshop_activity_page($1,$2,$3,$4) v", [cls, number, status, q])
+  ).v;
+  const ids = (data: { items: { id: string }[] }) => data.items.map(item => item.id);
+  await actor(s);
+  const context = (await one("select public.student_workshop_context($1) v", [c])).v;
+  expect(context).toMatchObject({
+    classroom: { id: c, owner: false, canReview: false },
+    activityTotal: 42,
+    papers: [{ activity_id: revision, student_id: s, note: "내 종이 활동 기록" }],
+  });
+  expect(context).not.toHaveProperty("activities");
+  expect(context).not.toHaveProperty("answers");
+  expect(JSON.stringify(context)).not.toContain("다른 학생 종이 활동");
+  const first = await page();
+  expect(first).toMatchObject({ total: 42, page: 1, size: 30 });
+  expect(first.items).toHaveLength(30);
+  expect(ids(first)).not.toContain(oldDraft);
+  expect(ids(await page("all", 2))).toContain(oldDraft);
+  const drafts = await page("draft", 1, " specific ");
+  expect(drafts.items).toEqual([{
+    id: oldDraft, title: "오래된 SPECIFIC 초안", due_at: null, status: "new", saved_draft: true, closed: false,
+  }]);
+  expect(ids(await page("draft"))).toEqual([oldDraft]);
+  expect(ids(await page("revision_requested"))).toEqual([revision]);
+  expect(ids(await page("submitted"))).toEqual([submitted]);
+  expect(ids(await page("completed"))).toEqual([completed]);
+  expect(ids(await page("closed"))).toEqual(expect.arrayContaining([closed, submitted]));
+  expect(ids(await page("new", 1, "아직 제출"))).toEqual([unsubmitted]);
+  expect(ids(await page("new", 1, "기한 지난"))).toEqual([expiredDraft]);
+  expect(JSON.stringify(await page("all", 2))).not.toMatch(/비공개 초안 본문|제출 원기록/);
+  expect(ids(first).concat(ids(await page("all", 2)))).not.toContain(foreign);
+  await rejects(() => page("other"), "BF_INVALID_INPUT");
+  await rejects(() => page("all", 1, "", c2), "BF_FORBIDDEN");
+  await rejects(() => one("select public.student_workshop_context($1) v", [c2]), "BF_FORBIDDEN");
+  await actor(peer);
+  expect(ids(await page("draft"))).toEqual([revision]);
+  await actor(t);
+  await rejects(() => page(), "BF_FORBIDDEN");
+  const grants = await one(`select
+    has_function_privilege('anon','public.student_workshop_activity_page(uuid,integer,text,text)','execute') as anon,
+    has_function_privilege('authenticated','private.student_workshop_activity_rows(uuid)','execute') as direct_rows`);
+  expect(grants).toEqual({ anon: false, direct_rows: false });
+  await db.exec("reset role");
+  await db.query("update public.classrooms set term_state='archived',archived_at=now() where id=$1", [c]);
+  await actor(s);
+  expect((await page("closed")).total).toBe(42);
+  expect(ids(await page("draft"))).toEqual([]);
+  expect(ids(await page("completed"))).toEqual([completed]);
+});
+
 beforeAll(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(

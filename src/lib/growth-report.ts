@@ -4,14 +4,61 @@ import { pageDestination } from "./login-entry";
 import { z } from "zod";
 
 type ReportPeriod = { from: string | null; until: string | null };
+export const reportReviewLabels = {
+  draft: "초안",
+  reviewed: "검토 완료",
+  published: "학생 공개",
+  withdrawn: "공개 취소",
+};
+type ReportReviewState = keyof typeof reportReviewLabels;
+export type ReportArchiveFilters = ReportPeriod & {
+  state: ReportReviewState | "all";
+  page: number;
+};
+export type ReportNavigation = {
+  studentQuery?: string;
+  studentPage?: number;
+  archive?: ReportArchiveFilters;
+};
 export type ReportContext = ReportPeriod & {
   classroom: string;
   student: string;
   worksPage?: number;
   evidencePage?: number;
-};
+} & ReportNavigation;
 
 const reportDate = z.iso.date();
+const reportReviewState = z.enum(["draft", "reviewed", "published", "withdrawn"]);
+export function reportPage(raw: string | undefined, max = 100000) {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 1 ? Math.min(value, max) : 1;
+}
+
+export function reportStudentSearch(value: unknown) {
+  return typeof value === "string" ? value.trim().slice(0, 80) : "";
+}
+
+export function reportArchiveFilters(params: Record<string, string | undefined>): ReportArchiveFilters | null {
+  const from = params.archiveFrom || null;
+  const until = params.archiveUntil || null;
+  if (
+    (from !== null && !reportDate.safeParse(from).success) ||
+    (until !== null && !reportDate.safeParse(until).success) ||
+    (from && until && from > until)
+  ) return null;
+  const state = reportReviewState.safeParse(params.archiveState);
+  return { from, until, state: state.data ?? "all", page: reportPage(params.page) };
+}
+
+export function reportArchiveParams(archive: ReportArchiveFilters | null | undefined) {
+  return {
+    archiveFrom: archive?.from ?? undefined,
+    archiveUntil: archive?.until ?? undefined,
+    archiveState: archive && archive.state !== "all" ? archive.state : undefined,
+    page: archive && archive.page > 1 ? String(archive.page) : undefined,
+  };
+}
+
 export function reportPeriod(first: unknown, last: unknown): ReportPeriod | null {
   if ((first == null || first === "") && (last == null || last === ""))
     return { from: null, until: null };
@@ -38,20 +85,21 @@ export function reportEvidenceContext(
   const student = z.uuid().safeParse(params.student);
   const period = reportPeriod(params.from, params.until);
   if (!student.success || !period) return null;
-  function page(raw: string | undefined, max: number) {
-    const value = Number(raw);
-    return Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
-  }
+  const archive = reportArchiveFilters({ ...params, page: params.reportArchivePage });
   return {
     classroom,
     student: student.data,
     ...period,
-    worksPage: page(params.worksPage, 100000),
-    evidencePage: page(params.evidencePage, 10000),
+    worksPage: params.worksPage ? reportPage(params.worksPage) : undefined,
+    evidencePage: params.evidencePage ? reportPage(params.evidencePage, 10000) : undefined,
+    studentQuery: reportStudentSearch(params.reportStudentQuery) || undefined,
+    studentPage: params.studentPage ? reportPage(params.studentPage) : undefined,
+    archive: archive && (archive.from || archive.until || archive.state !== "all" || archive.page > 1)
+      ? archive : undefined,
   };
 }
 
-function reportQuery({ classroom, student, from, until, worksPage, evidencePage }: ReportContext) {
+function reportQuery({ classroom, student, from, until, worksPage, evidencePage, studentQuery, studentPage, archive }: ReportContext) {
   return {
     classroom,
     student,
@@ -59,11 +107,21 @@ function reportQuery({ classroom, student, from, until, worksPage, evidencePage 
     until: until ?? undefined,
     worksPage: worksPage && worksPage > 1 ? String(worksPage) : undefined,
     evidencePage: evidencePage && evidencePage > 1 ? String(evidencePage) : undefined,
+    q: studentQuery || undefined,
+    studentPage: studentPage && studentPage > 1 ? String(studentPage) : undefined,
+    ...reportArchiveParams(archive),
   };
 }
 
 export function reportEvidenceHref(context: ReportContext) {
-  return pageDestination("/classroom", { ...reportQuery(context), section: "evidence", report: "1" }) + "#evidence";
+  const { q, page, ...scope } = reportQuery(context);
+  return pageDestination("/classroom", {
+    ...scope,
+    section: "evidence",
+    report: "1",
+    reportStudentQuery: q,
+    reportArchivePage: page,
+  }) + "#evidence";
 }
 
 export function reportComposerHref(context: ReportContext) {

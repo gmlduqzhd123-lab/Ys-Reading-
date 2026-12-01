@@ -10,7 +10,12 @@ import {
   ReportReadNotice,
 } from "@/components/growth-reports";
 import {
+  reportArchiveFilters,
+  reportArchiveParams,
+  reportPage,
+  reportReviewLabels,
   reportStudentReadinessLabels,
+  reportStudentSearch,
   reportPeriod,
   type GrowthReport,
   type ReportState,
@@ -20,6 +25,8 @@ import type { CollaborationState } from "@/lib/collaboration";
 import { pageDestination } from "@/lib/login-entry";
 import { withClassroom } from "@/lib/hub-navigation";
 export const metadata = { title: "학기 성장 보고서" };
+const reportsPerPage = 10;
+
 export default async function ReportsPage({
   searchParams,
 }: {
@@ -38,63 +45,69 @@ export default async function ReportsPage({
   const ownedSelected =
     ownedClasses.find((x) => x.id === params.classroom)?.id ??
     ownedClasses[0]?.id;
-  const staffClass = ownedClasses.find((x) => x.id === ownedSelected),
-    studentPage = Math.max(
-      1,
-      Math.min(100000, Number(params.studentPage) || 1),
-    );
+  const staffClass = ownedClasses.find((x) => x.id === ownedSelected);
+  const studentPage = reportPage(params.studentPage);
+  const studentQuery = reportStudentSearch(params.q);
   const delegated =
     staffClass && !staffClass.owner
-      ? await c.rpc("collaboration_state", {
+      ? await c.rpc("report_staff_name_search", {
           p_classroom: ownedSelected,
+          p_query: studentQuery,
           p_page: studentPage,
         })
       : null;
-  const delegatedData = delegated?.data as CollaborationState | null;
+  const delegatedData = delegated?.data as {
+    students: { id: string; display_name: string; login_id?: undefined }[];
+    total: number;
+  } | null;
   const studentsPerPage = delegatedData ? 30 : 50;
   const workspace = delegatedData
       ? {
           selected: ownedSelected,
           students: delegatedData.students,
           totals: { students: delegatedData.total },
-          pages: { q: "", studentPage },
+          pages: { q: studentQuery, studentPage },
         }
       : staffClass?.owner && ownedSelected
-        ? await loadOperationsWorkspace(ownedSelected, params).catch(() => null)
+        ? await loadOperationsWorkspace(ownedSelected, { ...params, q: studentQuery }).catch(() => null)
         : null,
     cls = ownedSelected ?? null,
     student = z.uuid().safeParse(params.student).success
       ? params.student
       : null,
-    page = Math.max(1, Math.min(100000, Math.trunc(Number(params.page)) || 1)),
-    worksPage = Math.max(
-      1,
-      Math.min(100000, Math.trunc(Number(params.worksPage)) || 1),
-    ),
-    evidencePage = Math.max(
-      1,
-      Math.min(10000, Math.trunc(Number(params.evidencePage)) || 1),
-    );
+    worksPage = reportPage(params.worksPage),
+    evidencePage = reportPage(params.evidencePage, 10000);
   const from = params.from || null,
     until = params.until || null,
     datesValid = reportPeriod(from, until) !== null;
+  const archive = reportArchiveFilters(teacher ? params : { page: params.page });
+  const page = archive?.page ?? 1;
+  const archiveInputs = Object.entries({ ...reportArchiveParams(archive), page: undefined })
+    .filter((entry): entry is [string, string] => !!entry[1])
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
   let query = c
     .from("term_reports")
     .select("*", { count: "exact" })
     .order("created_at", { ascending: false })
     .order("id")
-    .range((page - 1) * 10, page * 10 - 1);
+    .range((page - 1) * reportsPerPage, page * reportsPerPage - 1);
   if (teacher) {
     if (cls) query = query.eq("classroom_id", cls);
     if (student) query = query.eq("student_id", student);
   } else query = query.eq("student_id", p.id);
+  if (archive?.from) query = query.gte("snapshot->>from", archive.from);
+  if (archive?.until) query = query.lte("snapshot->>until", archive.until);
+  if (archive && archive.state !== "all") query = query.eq("review_state", archive.state);
   const reportQuery = cls && staffClass?.review
     ? c.rpc("report_student_readiness", {
         p_classroom: cls,
         p_students: [...new Set([...(workspace?.students.map((s) => s.id) ?? []), ...(student ? [student] : [])])],
       })
     : null;
-  const [reports, readiness] = await Promise.all([query, reportQuery]);
+  const [reports, readiness] = await Promise.all([
+    archive && (!teacher || cls) ? query : null,
+    reportQuery,
+  ]);
   const readinessByStudent = (readiness?.data ?? {}) as Record<string, ReportStudentReadiness>;
   const selectedReadiness = student ? readinessByStudent[student] ?? "unavailable" : null;
 
@@ -117,14 +130,8 @@ export default async function ReportsPage({
     };
   }
 
-  function href(changes: Record<string, string>) {
-    const q = new URLSearchParams(
-      Object.entries(params).filter(
-        (e): e is [string, string] => e[1] !== undefined,
-      ),
-    );
-    for (const [k, v] of Object.entries(changes)) q.set(k, v);
-    return "/reports?" + q;
+  function href(changes: Record<string, string | undefined>) {
+    return pageDestination("/reports", { ...params, ...changes });
   }
   return (
     <div className="operations-page">
@@ -141,6 +148,7 @@ export default async function ReportsPage({
         <section className="panel">
           <h2>학급·학생·기간 선택</h2>
           <form method="get">
+            {archiveInputs}
             <label className="field">
               담당 학급
               <select name="classroom" defaultValue={cls ?? ""}>
@@ -151,16 +159,10 @@ export default async function ReportsPage({
                 ))}
               </select>
             </label>
-            {!delegatedData && (
-              <label className="field">
-                학생 이름·아이디 찾기
-                <input
-                  name="q"
-                  defaultValue={workspace.pages?.q}
-                  maxLength={80}
-                />
-              </label>
-            )}
+            <label className="field">
+              {staffClass?.owner ? "학생 이름·아이디 찾기" : "학생 이름 찾기"}
+              <input name="q" defaultValue={studentQuery} maxLength={80} />
+            </label>
             <button className="button button-outline">학급·명단 확인</button>
           </form>
           <p>
@@ -168,6 +170,7 @@ export default async function ReportsPage({
             {workspace.totals?.students ?? 0}명
           </p>
           <form method="get">
+            {archiveInputs}
             <input type="hidden" name="classroom" value={cls ?? ""} />
             <input type="hidden" name="q" value={workspace.pages?.q ?? ""} />
             <input
@@ -177,7 +180,8 @@ export default async function ReportsPage({
             />
             <label className="field">
               {staffClass?.review ? "보고서 학생" : "저장한 보고서의 학생"}
-              <select name="student" defaultValue={student ?? ""} required>
+              <select name="student" aria-label={staffClass?.review ? "보고서 학생" : "저장한 보고서의 학생"}
+                defaultValue={student ?? ""} required>
                 <option value="">학생을 선택해 주세요</option>
                 {student &&
                   !workspace.students.some((s) => s.id === student) &&
@@ -187,13 +191,14 @@ export default async function ReportsPage({
                 {workspace.students.map((s) => {
                   const readiness = readinessByStudent[s.id] ?? "unavailable";
                   return <option key={s.id} value={s.id} disabled={staffClass?.review === true && readiness !== "ready"}>
-                    {s.display_name} · {s.login_id ?? "개인 계정"}
+                    {s.display_name}
+                    {staffClass?.owner && " · " + (s.login_id ?? "개인 계정")}
                     {staffClass?.review && readiness !== "ready" && " · " + reportStudentReadinessLabels[readiness]}
                   </option>;
                 })}
               </select>
             </label>
-            <div className="hub-row">
+            {staffClass?.review && <div className="hub-row">
               <label className="field">
                 시작일 · 비우면 전체 기간
                 <input type="date" name="from" defaultValue={from ?? ""} />
@@ -202,9 +207,9 @@ export default async function ReportsPage({
                 종료일
                 <input type="date" name="until" defaultValue={until ?? ""} />
               </label>
-            </div>
+            </div>}
             <button className="button button-primary">
-              {staffClass?.review ? "성장 기록 불러오기" : "저장한 보고서 찾기"}
+              {staffClass?.review ? "성장 기록 불러오기" : "학생별 저장 보고서 보기"}
             </button>
           </form>
           <nav className="hub-inline" aria-label="학생 명단 페이지">
@@ -260,33 +265,81 @@ export default async function ReportsPage({
           key={JSON.stringify([cls, student, from, until])}
           state={state}
           evidenceFailed={evidenceFailed}
+          navigation={{ studentQuery, studentPage, archive: archive ?? undefined }}
           previousWorks={worksPage > 1 ? href({ worksPage: String(worksPage - 1) }) : undefined}
           nextWorks={worksPage * 20 < state.candidateTotal ? href({ worksPage: String(worksPage + 1) }) : undefined}
           previousEvidence={evidencePage > 1 ? href({ evidencePage: String(evidencePage - 1) }) : undefined}
           nextEvidence={evidencePage * 30 < (state.evidenceTotal ?? 0) ? href({ evidencePage: String(evidencePage + 1) }) : undefined}
         />
       )}
-      {reports.error ? (
-        <ReportReadNotice message="저장한 보고서를 읽지 못했어요." label="저장한 보고서 다시 불러오기" />
-      ) : (
-        <>
-          <ReportArchive
-            reports={(reports.data ?? []) as GrowthReport[]}
-            teacher={teacher && staffClass?.review === true}
-          />
-          <nav className="hub-inline" aria-label="저장한 보고서 페이지">
-            <span>
-              {reports.count ?? 0}건 · {page}페이지
-            </span>
-            {page > 1 && (
-              <Link href={href({ page: String(page - 1) })}>이전 보고서</Link>
-            )}
-            {page * 10 < (reports.count ?? 0) && (
-              <Link href={href({ page: String(page + 1) })}>다음 보고서</Link>
-            )}
-          </nav>
-        </>
-      )}
+      <div id="report-archive">
+        {teacher && cls && (
+          <section className="panel">
+            <h2>저장한 보고서 찾기</h2>
+            <form method="get" action="/reports#report-archive">
+              {Object.entries({
+                classroom: cls, student, q: studentQuery,
+                from, until, studentPage, worksPage, evidencePage,
+              }).map(([name, value]) => value != null && value !== "" &&
+                <input key={name} type="hidden" name={name} value={value} />)}
+              <p className="form-help">
+                저장일과 별개로, 보고서에 기록된 활동 기간이 입력한 날짜 범위 안에 있는 판을 찾아요.
+                학급 전체 기간으로 저장한 판도 보려면 날짜를 비워 주세요.
+              </p>
+              <div className="hub-row">
+                <label className="field">
+                  보관함 활동 시작일
+                  <input name="archiveFrom" type="date" defaultValue={params.archiveFrom ?? ""} />
+                </label>
+                <label className="field">
+                  보관함 활동 종료일
+                  <input name="archiveUntil" type="date" defaultValue={params.archiveUntil ?? ""} />
+                </label>
+                <label className="field">
+                  보관함 공개 상태
+                  <select name="archiveState" aria-label="보관함 공개 상태" defaultValue={archive?.state ?? "all"}>
+                    <option value="all">모든 상태</option>
+                    {Object.entries(reportReviewLabels).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="button-row">
+                <button className="button button-primary">보관함 검색</button>
+                <Link className="button button-outline" href={href({
+                  archiveFrom: undefined, archiveUntil: undefined, archiveState: undefined, page: undefined,
+                }) + "#report-archive"}>보관함 조건 지우기</Link>
+              </div>
+            </form>
+            {!archive && <p role="alert" className="notice">
+              보관함의 시작일과 종료일을 올바른 순서로 입력해 주세요.
+            </p>}
+          </section>
+        )}
+        {reports?.error ? (
+          <ReportReadNotice message="저장한 보고서를 읽지 못했어요." label="저장한 보고서 다시 불러오기" />
+        ) : reports && archive && (
+          <>
+            <ReportArchive
+              reports={(reports.data ?? []) as GrowthReport[]}
+              teacher={teacher && staffClass?.review === true}
+              filtered={!!(archive.from || archive.until || archive.state !== "all")}
+            />
+            <nav className="hub-inline" aria-label="저장한 보고서 페이지">
+              <span>
+                {reports.count ?? 0}건 · {page}페이지
+              </span>
+              {page > 1 && (
+                <Link href={href({ page: String(page - 1) }) + "#report-archive"}>이전 보고서</Link>
+              )}
+              {page * reportsPerPage < (reports.count ?? 0) && (
+                <Link href={href({ page: String(page + 1) }) + "#report-archive"}>다음 보고서</Link>
+              )}
+            </nav>
+          </>
+        )}
+      </div>
       <Link href="/hub?tab=terms" className="text-link">
         학기 종료·진급 관리 →
       </Link>

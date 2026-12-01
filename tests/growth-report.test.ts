@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import {
   reportBundle,
+  reportArchiveFilters,
   reportComposerHref,
   reportEvidenceContext,
   reportEvidenceHref,
@@ -17,6 +18,9 @@ it("returns to the same student, period and pages after opening classroom record
     until: "2026-04-30",
     worksPage: 2,
     evidencePage: 3,
+    studentQuery: "합성 학생",
+    studentPage: 2,
+    archive: { from: "2026-01-01", until: "2026-01-31", state: "reviewed" as const, page: 3 },
   };
   const source = new URL(reportEvidenceHref(context), "https://report.example");
   expect([source.pathname, source.hash]).toEqual(["/classroom", "#evidence"]);
@@ -26,12 +30,25 @@ it("returns to the same student, period and pages after opening classroom record
   const composer = new URL(reportComposerHref(returning!), source.origin);
   expect([composer.pathname, composer.hash]).toEqual(["/reports", "#report-composer"]);
   expect(Object.fromEntries(composer.searchParams)).toEqual({
-    ...context, worksPage: "2", evidencePage: "3",
+    classroom, student: context.student, from: context.from, until: context.until,
+    worksPage: "2", evidencePage: "3", q: "합성 학생", studentPage: "2",
+    archiveFrom: "2026-01-01", archiveUntil: "2026-01-31", archiveState: "reviewed", page: "3",
   });
   expect(reportEvidenceContext(params, context.student)).toBeNull();
   expect(reportEvidenceContext({ ...params, section: "today" }, classroom)).toBeNull();
   expect(reportEvidenceContext({ ...params, report: undefined }, classroom)).toBeNull();
   expect(reportEvidenceContext({ ...params, student: "invalid" }, classroom)).toBeNull();
+});
+
+it("validates the archive independently of authoring dates and resets malformed page or state", () => {
+  expect(reportArchiveFilters({
+    from: "2026-05-01", until: "2026-05-31",
+    archiveFrom: "2026-01-01", archiveState: "withdrawn", page: "2",
+  })).toEqual({ from: "2026-01-01", until: null, state: "withdrawn", page: 2 });
+  expect(reportArchiveFilters({ archiveState: "bad", page: "2.5" }))
+    .toEqual({ from: null, until: null, state: "all", page: 1 });
+  expect(reportArchiveFilters({ archiveFrom: "2026-02-29" })).toBeNull();
+  expect(reportArchiveFilters({ archiveFrom: "2026-04-01", archiveUntil: "2026-03-01" })).toBeNull();
 });
 
 it("accepts the whole report period and rejects invalid date ranges", () => {

@@ -143,6 +143,9 @@ test("ten classroom improvements with real teacher, student and anonymous family
   const activity = student.locator("#activities .tool-card").filter({
     has: student.getByRole("heading", { name: "CI 공방 활동", exact: true }),
   });
+  await expect(activity.getByText("미제출", { exact: true })).toBeVisible();
+  await expect(activity.locator("textarea")).toHaveCount(0);
+  await activity.getByRole("link", { name: "활동 시작 · CI 공방 활동", exact: true }).click();
   await expect(activity.locator("textarea")).toHaveCount(3);
   for (const area of await activity.locator("textarea").all())
     await area.fill("씨앗에 물을 주는 장면을 보고 인물의 마음을 생각했어요.");
@@ -190,7 +193,7 @@ test("ten classroom improvements with real teacher, student and anonymous family
       .locator("#activities")
       .getByText("확인 완료 · 장면과 나의 생각을 연결했어요.", { exact: true }),
   ).toBeVisible();
-  await student.reload();
+  await student.goto(path);
   await student
     .getByLabel("한 주에 기록을 남길 나의 목표", { exact: true })
     .selectOption("2");
@@ -276,23 +279,24 @@ test("ten classroom improvements with real teacher, student and anonymous family
   await teacher
     .getByLabel("활동 제목", { exact: true })
     .fill("CI 생각 다리 퀴즈");
-  while ((await teacher.locator(".tool-question").count()) > 1) {
-    const count = await teacher.locator(".tool-question").count();
-    await teacher
-      .locator(".tool-question")
-      .last()
-      .getByRole("button", { name: "이 질문 지우기", exact: true })
-      .click();
-    await expect(teacher.locator(".tool-question")).toHaveCount(count - 1);
+  const questions = [
+    ["씨앗은 무엇으로 자랐나요?", "나무", "돌", "씨앗은 물을 먹고 나무로 자랐습니다."],
+    ["누가 물을 주었나요?", "아이", "구름", "아이가 매일 물을 주었습니다."],
+    ["어떤 마음을 배웠나요?", "돌봄", "무관심", "꾸준히 돌보는 데서 배웠습니다."],
+  ] as const;
+  const questionEditors = teacher.locator(".tool-question");
+  for (let index = await questionEditors.count(); index < questions.length; index++) {
+    await teacher.getByRole("button", { name: "질문 더하기", exact: true }).click();
+    await expect(questionEditors).toHaveCount(index + 1);
   }
-  await teacher
-    .getByLabel("질문 내용", { exact: true })
-    .fill("씨앗은 무엇으로 자랐나요?");
-  await teacher.getByLabel("선택지 1", { exact: true }).fill("나무");
-  await teacher.getByLabel("선택지 2", { exact: true }).fill("돌");
-  await teacher
-    .getByLabel("정답 근거·해설", { exact: true })
-    .fill("씨앗은 물을 먹고 나무로 자랐습니다.");
+  await expect(questionEditors).toHaveCount(questions.length);
+  for (const [index, [label, first, second, explanation]] of questions.entries()) {
+    const editor = questionEditors.nth(index);
+    await editor.getByLabel("질문 내용", { exact: true }).fill(label);
+    await editor.getByLabel("선택지 1", { exact: true }).fill(first);
+    await editor.getByLabel("선택지 2", { exact: true }).fill(second);
+    await editor.getByLabel("정답 근거·해설", { exact: true }).fill(explanation);
+  }
   await teacher
     .getByRole("button", { name: "활동 양식 서버에 저장", exact: true })
     .click();
@@ -330,10 +334,28 @@ test("ten classroom improvements with real teacher, student and anonymous family
       exact: true,
     }),
   });
-  await game.getByRole("radio", { name: "나무", exact: true }).check();
+  await game.getByRole("link", { name: "활동 시작 · CI 생각 다리 퀴즈", exact: true }).click();
+  const first = game.getByRole("radio", { name: "나무", exact: true });
+  await expect(first).toBeEnabled();
+  await first.press("Space");
+  const nextQuestion = game.getByRole("button", { name: "다음 생각 다리", exact: true });
+  await nextQuestion.press("Enter");
+  await expect(game.getByRole("status").filter({ hasText: "생각 다리 2 / 3" })).toBeVisible();
+  await expect(game.locator("legend").filter({ hasText: questions[1][0] })).toBeFocused();
+  const second = game.getByRole("radio", { name: "아이", exact: true });
+  await second.press("Space");
+  await game.getByRole("button", { name: "앞 문제", exact: true }).press("Enter");
+  await expect(game.locator("legend").filter({ hasText: questions[0][0] })).toBeFocused();
+  await expect(first).toBeChecked();
+  await nextQuestion.press("Enter");
+  await expect(second).toBeChecked();
+  await nextQuestion.press("Enter");
+  await expect(game.getByRole("status").filter({ hasText: "생각 다리 3 / 3" })).toBeVisible();
+  await expect(game.locator("legend").filter({ hasText: questions[2][0] })).toBeFocused();
+  await game.getByRole("radio", { name: "돌봄", exact: true }).press("Space");
   await game.getByRole("button", { name: "활동 제출", exact: true }).click();
   await expect(
-    game.getByText("퀴즈 결과 1 / 1 · 점수는 교사 확인·보상과 별도입니다.", {
+    game.getByText("퀴즈 결과 3 / 3 · 점수는 교사 확인·보상과 별도입니다.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -349,7 +371,7 @@ test("ten classroom improvements with real teacher, student and anonymous family
       .locator("#activities")
       .getByText("확인 완료 · 정답의 근거를 확인했어요.", { exact: true }),
   ).toBeVisible();
-  await student.reload();
+  await student.goto(path);
   await student
     .locator("#evidence")
     .getByRole("button", {

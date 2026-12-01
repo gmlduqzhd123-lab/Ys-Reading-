@@ -17,8 +17,10 @@ import {
 import {
   reportCounts,
   reportEvidenceHref,
+  reportReviewLabels,
   reportWorkIds,
   type GrowthReport,
+  type ReportNavigation,
   type ReportState,
   type SelectedReportWork,
 } from "@/lib/growth-report";
@@ -45,6 +47,7 @@ export function ReportComposer({
   previousEvidence,
   nextEvidence,
   evidenceFailed,
+  navigation,
 }: {
   state: ReportState;
   owner: string;
@@ -53,6 +56,7 @@ export function ReportComposer({
   previousEvidence?: string;
   nextEvidence?: string;
   evidenceFailed: boolean;
+  navigation: ReportNavigation;
 }) {
   const router = useRouter(),
     [title, setTitle] = useState(state.student.name + "의 책숲 성장 기록"),
@@ -105,6 +109,7 @@ export function ReportComposer({
   });
   const evidenceHref = reportEvidenceHref({
     classroom, student, from, until, worksPage: state.page, evidencePage: state.evidencePage,
+    ...navigation,
   });
   const checkingDraft = !draft.ready && !draft.paused;
   const draftNeedsAttention = draft.blocked || draft.conflict || draft.paused || !!draft.candidate;
@@ -551,9 +556,11 @@ export function ReportBatch({
 export function ReportArchive({
   reports,
   teacher,
+  filtered,
 }: {
   reports: GrowthReport[];
   teacher: boolean;
+  filtered: boolean;
 }) {
   const router = useRouter(),
     [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
@@ -630,7 +637,7 @@ export function ReportArchive({
         저장한 판의 원문과 수치는 이후 수정되지 않습니다. 교사의 확인을 거쳐 새
         판을 만들 수 있습니다.
       </p>
-      {!reports.length && <p>아직 저장한 보고서가 없어요.</p>}
+      {!reports.length && <p>{filtered ? "조건에 맞는 보고서가 없어요." : "아직 저장한 보고서가 없어요."}</p>}
       {reports.map((r) => (
         <article className="hub-record" key={r.id}>
           <h3>
@@ -639,7 +646,12 @@ export function ReportArchive({
           <p>
             {r.snapshot.classroom.name} ·{" "}
             {r.published_at ? "학생에게 공개한 판" : "선생님만 보는 판"} ·{" "}
-            {formatKoreanDate(r.created_at)}
+            저장일 {formatKoreanDate(r.created_at)}
+          </p>
+          <p>
+            활동 기간 · {r.snapshot.from && r.snapshot.until
+              ? `${r.snapshot.from} ~ ${r.snapshot.until}`
+              : "학급 전체 기간"}
           </p>
           <details>
             <summary>보고서 내용 확인</summary>
@@ -698,12 +710,7 @@ export function ReportArchive({
               <p>
                 상태:{" "}
                 {
-                  {
-                    draft: "초안",
-                    reviewed: "검토 완료",
-                    published: "학생 공개",
-                    withdrawn: "공개 취소",
-                  }[r.review_state ?? (r.published_at ? "published" : "draft")]
+                  reportReviewLabels[r.review_state ?? (r.published_at ? "published" : "draft")]
                 }
               </p>
               <label className="hub-check">

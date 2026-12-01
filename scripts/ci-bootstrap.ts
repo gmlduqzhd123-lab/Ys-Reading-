@@ -349,13 +349,33 @@ const reportStudent = await result(await admin.auth.admin.createUser({
   email_confirm: true,
   user_metadata: { display_name: "CI 대표 작품 학생" },
 }), "CI_REPORT_STUDENT");
-if (!reportStudent.user) throw Error("CI_REPORT_STUDENT_MISSING");
+const pendingReportStudent = await result(await admin.auth.admin.createUser({
+  email: "ci.report.pending." + randomUUID() + "@example.com",
+  password: nextPassword,
+  email_confirm: true,
+  user_metadata: { display_name: "CI 대표 작품 동의 대기" },
+}), "CI_PENDING_REPORT_STUDENT");
+const reportReviewerEmail = "ci.report.reviewer." + randomUUID() + "@example.com";
+const reportReviewer = await result(await admin.auth.admin.createUser({
+  email: reportReviewerEmail,
+  password: nextPassword,
+  email_confirm: true,
+  user_metadata: { display_name: "CI 보고서 공동교사" },
+}), "CI_REPORT_REVIEWER");
+if (!reportStudent.user || !pendingReportStudent.user || !reportReviewer.user)
+  throw Error("CI_REPORT_ACCOUNT_MISSING");
 const reportStudentId = reportStudent.user.id;
+const reportReviewerId = reportReviewer.user.id;
 fixtureSql(`
   update public.profiles set consent_status='verified',must_change_password=false where id='${reportStudentId}';
+  update public.profiles set role='teacher',consent_status='verified',must_change_password=false
+  where id='${reportReviewerId}';
   insert into public.classrooms(id,name,teacher_id,created_at)
   values('${reportClassroom}','햇살 보고서 검사 학급','${accounts[1].id}','2020-01-02');
-  insert into public.enrollments(classroom_id,student_id) values('${reportClassroom}','${reportStudentId}');
+  insert into public.classroom_staff(classroom_id,user_id,permissions,expires_at)
+  values('${reportClassroom}','${reportReviewerId}',array['review'],now()+interval '1 day');
+  insert into public.enrollments(classroom_id,student_id)
+  values('${reportClassroom}','${reportStudentId}'),('${reportClassroom}','${pendingReportStudent.user.id}');
   with seed as (
     select gen_random_uuid() as id, n
     from generate_series(1,21) n
@@ -369,6 +389,30 @@ fixtureSql(`
   select assigned.id,'${reportStudentId}',1,'completed','CI 보고서 작품 ' || seed.n,
     '대표 작품 선택을 검증하는 합성 글입니다.','2026-01-01'::timestamptz+seed.n*interval '1 day',gen_random_uuid()
   from assigned join seed using(id);
+
+  with archive_fixtures as (
+    select n,
+      case when n<=11 then 'CI 1월 검토 '||lpad(n::text,2,'0')
+        when n=12 then 'CI 3월 검토' when n=13 then 'CI 1월 초안'
+        when n=14 then 'CI 1월 공개 취소' else 'CI 학급 전체 기간' end title,
+      case when n=12 then '2026-03-01'::date when n<>15 then '2026-01-01'::date end covered_from,
+      case when n=12 then '2026-03-31'::date when n<>15 then '2026-01-31'::date end covered_until
+    from generate_series(1,15)n
+  )
+  insert into public.term_reports(classroom_id,student_id,created_by,title,teacher_note,snapshot,version,created_at)
+  select '${reportClassroom}','${reportStudentId}','${accounts[1].id}',title,'보고서 보관함 검색용 합성 기록',
+    jsonb_build_object('asOf','2026-04-05',
+      'student',jsonb_build_object('id','${reportStudentId}','name','CI 대표 작품 학생'),
+      'classroom',jsonb_build_object('id','${reportClassroom}','name','햇살 보고서 검사 학급','year',2026,'semester',1),
+      'from',covered_from,'until',covered_until,
+      'counts',jsonb_build_object('readingLogs',0,'completedBooks',0,'completedMissions',0,'resubmissions',0,
+        'feedback',0,'xp',0,'attendanceDays',0),
+      'badges',jsonb_build_array(),'works',jsonb_build_array()),
+    n,'2026-04-05'::timestamptz+n*interval '1 second'
+  from archive_fixtures;
+  update public.term_reports
+  set review_state=case when version=14 then 'withdrawn' else 'reviewed' end,reviewed_at=created_at
+  where classroom_id='${reportClassroom}' and version<>13;
 `);
 fs.writeFileSync(
   "e2e/.runtime/fixtures.json",
@@ -394,7 +438,10 @@ fs.writeFileSync(
       filterRecord: { title: filterStudent.title, student: filterStudent.name, mission: navigationMission.title },
     },
     olderExportId,
-    reportSelection: { classroom: reportClassroom, student: reportStudentId },
+    reportSelection: {
+      classroom: reportClassroom, student: reportStudentId,
+      reviewer: { email: reportReviewerEmail, password: nextPassword },
+    },
     operatorSecret: enrollment.data.totp.secret,
   }),
   { mode: 0o600 },

@@ -16,6 +16,8 @@ jobs:
     name: ${{ github.event_name == 'push' && 'isolated-classroom' || format('isolated-classroom ({0})', github.event_name) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      portable-restore: ${{ steps.portable_restore.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -67,6 +69,7 @@ jobs:
         if: always() && steps.load.outcome == 'success' && !cancelled()
         run: npx tsx scripts/ci-collaboration.ts
       - name: Verify portable backup and independent Auth restore
+        id: portable_restore
         if: always() && steps.classroom.outcome == 'success' && steps.collaboration.outcome == 'success' && !cancelled()
         run: npx tsx scripts/ci-recovery-drill.ts
       - name: Verify large record search and review payloads
@@ -94,4 +97,4 @@ jobs:
         run: node scripts/notify-recovery-drill.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DRILL_RESULT: ${{ needs.isolated-classroom.result }}
+          DRILL_RESULT: ${{ needs.isolated-classroom.outputs.portable-restore }}

@@ -2,10 +2,12 @@ import "server-only";
 import { z } from "zod";
 import { createClient } from "./supabase/server";
 import { positivePage, workshopSection } from "./workshop-operations";
-import type { ClassroomToolState } from "./classroom-tools";
+import { studentWorkshopActivityStatuses, type ClassroomToolState } from "./classroom-tools";
+export type WorkshopContext = Omit<ClassroomToolState,
+  "activities" | "answers" | "templates" | "library" | "reports" | "shares">;
 export async function loadWorkshopLists(
   c: Awaited<ReturnType<typeof createClient>>,
-  state: ClassroomToolState,
+  state: WorkshopContext,
   params: Record<string, string | undefined>,
   student: boolean,
 ) {
@@ -43,9 +45,7 @@ export async function loadWorkshopLists(
   };
   const requests = [
     [
-      all ||
-        section === "activities" ||
-        section === "settings",
+      !student && (all || section === "activities" || section === "settings"),
       "activities",
       "activity",
     ],
@@ -69,14 +69,27 @@ export async function loadWorkshopLists(
       .then(({ data, error }) => error ? null : data as ClassroomToolState["studentActivities"])
       .catch(() => null)
     : undefined;
-  const [results, recommendations] = await Promise.all([
+  const activity = filters("activity");
+  const studentActivityPage = student && (all || section === "activities")
+    ? Promise.resolve(c.rpc("student_workshop_activity_page", {
+        p_classroom: state.classroom.id,
+        p_page: positivePage(params.activityPage),
+        p_status: studentWorkshopActivityStatuses.some(([status]) => status === activity.status) ? activity.status : "all",
+        p_q: activity.q,
+      }).abortSignal(AbortSignal.timeout(8000)))
+      .then(({ data, error }) => error ? null : data as ClassroomToolState["studentActivityPage"])
+      .catch(() => null)
+    : undefined;
+  const [results, recommendations, activityPage] = await Promise.all([
     Promise.all(requests.map(async ([needed, kind, prefix]) =>
       [kind, needed ? await get(kind, prefix) : null] as const)),
     studentActivities,
+    studentActivityPage,
   ]);
   const result = {
     ...state,
     studentActivities: recommendations,
+    studentActivityPage: activityPage,
     lists: {},
     activities: [],
     answers: [],
@@ -96,15 +109,5 @@ export async function loadWorkshopLists(
       if (k === "activities") result.activityTotal = data.total;
       if (k === "library") result.libraryTotal = data.total;
     }
-  if (student && result.activities.length) {
-    const r = await c.rpc("classroom_workshop_query", {
-      p_classroom: state.classroom.id,
-      p_kind: "answers",
-      p_page: 1,
-      p_filters: { activities: result.activities.map((a) => a.id) },
-    });
-    if (r.error) throw Error("나의 제출 버전을 확인하지 못했어요.");
-    result.answers = r.data.items;
-  }
   return result;
 }

@@ -1,10 +1,13 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type {
-  ClassroomToolState,
-  ClassActivity,
-  ActivityAnswer,
+import {
+  studentWorkshopActivityStatuses,
+  type ClassroomToolState,
+  type ClassActivity,
+  type ActivityAnswer,
+  type StudentWorkshopActivityPage,
 } from "@/lib/classroom-tools";
 import { formatOperationsDate } from "@/lib/operations";
 import { downloadActivity } from "@/lib/activity-print";
@@ -40,6 +43,7 @@ function StudentActivity({
       previous?.status === "revision_requested" ? previous.answers : {},
     ),
     [step, setStep] = useState(0),
+    [focusQuestion, setFocusQuestion] = useState(false),
     [sent, setSent] = useState(false),
     quiz = activity.snapshot.kind === "quiz",
     questions = activity.snapshot.questions,
@@ -48,6 +52,11 @@ function StudentActivity({
       !activity.active ||
       (activity.due_at && Date.parse(activity.due_at) <= Date.now()),
     locked = sent || (!!previous && previous.status !== "revision_requested");
+  const questionLegend = useRef<HTMLLegendElement>(null);
+  function moveToQuestion(index: number) {
+    setStep(index);
+    setFocusQuestion(true);
+  }
   const baseVersion = previous?.version ?? 0;
   const submission = useActivitySubmissionRecovery(owner, classroom, activity.id, baseVersion, action.blocked);
   const draft = useWorkshopDraft({
@@ -72,12 +81,20 @@ function StudentActivity({
       if (Object.keys(v.answers).some((id) => !ids.has(id)))
         throw Error("현재 배부한 질문과 일치하지 않아요.");
       setAnswers(v.answers);
-      setStep(Math.min(v.step, questions.length - 1));
+      const restoredStep = Math.min(v.step, questions.length - 1);
+      if (quiz) moveToQuestion(restoredStep);
+      else setStep(restoredStep);
     },
   });
   useEffect(() => {
     if (action.blocked) setAnswers({});
   }, [action.blocked]);
+  useEffect(() => {
+    if (focusQuestion && draft.ready && !draft.blocked && !action.blocked && questionLegend.current) {
+      questionLegend.current.focus();
+      setFocusQuestion(false);
+    }
+  }, [step, focusQuestion, draft.ready, draft.blocked, action.blocked]);
   return (
     <article className="tool-card" id={"activity-" + activity.id}>
       <h3>{activity.snapshot.title}</h3>
@@ -158,7 +175,7 @@ function StudentActivity({
           onSubmit={async (e) => {
             e.preventDefault();
             if (quiz && step < questions.length - 1) {
-              setStep(step + 1);
+              moveToQuestion(step + 1);
               return;
             }
             if (await submission.submit(answers)) {
@@ -176,13 +193,13 @@ function StudentActivity({
           >
             {quiz && (
               <>
-                <p>
+                <p role="status" aria-atomic="true">
                   생각 다리 {step + 1} / {questions.length}
                 </p>
                 <progress
-                  aria-label="퀴즈 진행"
+                  aria-label="현재 퀴즈 문항"
                   max={questions.length}
-                  value={step}
+                  value={step + 1}
                 />
               </>
             )}
@@ -190,7 +207,12 @@ function StudentActivity({
               <div key={q.id} hidden={quiz && i !== step}>
                 {q.kind === "choice" ? (
                   <fieldset>
-                    <legend>{q.label}</legend>
+                    <legend
+                      ref={quiz && i === step ? questionLegend : undefined}
+                      tabIndex={quiz && i === step ? -1 : undefined}
+                    >
+                      {q.label}
+                    </legend>
                     {q.options?.map((v, n) => (
                       <label className="tool-choice" key={n}>
                         <input
@@ -225,7 +247,7 @@ function StudentActivity({
                 <button
                   type="button"
                   className="button button-outline"
-                  onClick={() => setStep(step - 1)}
+                  onClick={() => moveToQuestion(step - 1)}
                 >
                   앞 문제
                 </button>
@@ -507,6 +529,9 @@ export function ClassroomActivities({
 }) {
   const action = useToolAction(owner, state.classroom.id);
   const router = useRouter();
+  const studentList = student && !basePath;
+  const summary = state.studentActivityPage;
+  const list = studentList ? summary : state.lists?.activities;
   // The answer editor is keyed by version. Retain a confirmed receipt above
   // that boundary so refreshing the latest saved version keeps it visible.
   const [confirmation, setConfirmation] = useState<{ owner: string; activity: string; message: string }>();
@@ -515,15 +540,15 @@ export function ClassroomActivities({
       <h2>
         {student ? "우리 반 활동·생각 다리" : "배부한 활동·확인할 제출본"}
       </h2>
-      {state.lists?.activities && (
+      {list && (
         <WorkshopListControls
           classroom={state.classroom.id}
           section="activities"
           prefix="activity"
           label="배부 활동"
-          list={state.lists.activities}
+          list={list}
           params={params}
-          statuses={[
+          statuses={studentList ? studentWorkshopActivityStatuses : [
             ["active", "진행 중"],
             ["closed", "마감·종료"],
           ]}
@@ -539,6 +564,16 @@ export function ClassroomActivities({
           <p className="tool-writing">{p.note}</p>
         </article>
       ))}
+      {studentList ? (summary ? (
+        <StudentActivitySummary page={summary} />
+      ) : (
+        <div className="notice">
+          <p role="status">나의 활동 목록을 불러오지 못했어요.</p>
+          <button type="button" className="button button-outline" onClick={() => router.refresh()}>
+            활동 목록 다시 불러오기
+          </button>
+        </div>
+      )) : <>
       <p>
         배부 활동 목록 · 전체 {state.activityTotal}개. 제출본은 버전으로
         보존합니다. 교사 확인이 완료된 활동만 학급 보상 기준에 따라 한 번
@@ -592,6 +627,7 @@ export function ClassroomActivities({
           </article>
         ),
       )}
+      </>}
       {!student && state.lists?.answers && (
         <WorkshopListControls
           classroom={state.classroom.id}
@@ -622,4 +658,38 @@ export function ClassroomActivities({
       <p role="status">{action.message}</p>
     </section>
   );
+}
+
+function StudentActivitySummary({ page }: { page: StudentWorkshopActivityPage }) {
+  if (!page.items.length) return <p>조건에 맞는 활동이 없어요.</p>;
+  return page.items.map((activity) => {
+    const statuses = {
+      new: activity.closed ? "마감·종료" : "미제출",
+      revision_requested: activity.closed ? "고쳐쓰기 기한 종료" : "고쳐쓰기 요청",
+      submitted: "선생님 확인 대기",
+      completed: "확인 완료",
+    };
+    const linkLabel = activity.saved_draft ? "쓰던 답안 이어 쓰기"
+      : !activity.closed && activity.status === "revision_requested" ? "고쳐 쓰기"
+      : activity.status !== "new" ? "내 답안 보기"
+      : activity.closed ? "활동 안내 보기" : "활동 시작";
+    return (
+      <article className="tool-card" key={activity.id}>
+        <h3>{activity.title}</h3>
+        <p>
+          {statuses[activity.status]}
+          {activity.saved_draft && " · 보관한 답안 초안"}
+          {activity.due_at && <> · 마감 <time dateTime={activity.due_at}>{formatOperationsDate(activity.due_at)}</time></>}
+        </p>
+        <Link
+          prefetch={false}
+          className="button button-outline"
+          href={"/classroom/activity/" + activity.id + (activity.saved_draft ? "?resume=1" : "")}
+          aria-label={linkLabel + " · " + activity.title}
+        >
+          {linkLabel}
+        </Link>
+      </article>
+    );
+  });
 }

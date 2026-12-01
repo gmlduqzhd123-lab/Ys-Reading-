@@ -166,6 +166,45 @@ describe("Reviewed reports and privacy operations", () => {
     await asUser(db, other);
     expect(await forbidden(db, () => rpc("report_student_readiness", [c, [s]]))).toContain("BF_FORBIDDEN");
   });
+  it("searches all pages of a delegated class by display name without exposing identifiers or widening report access", async () => {
+    const reviewer = randomUUID();
+    await db.query("insert into auth.users(id) values($1)", [reviewer]);
+    await db.query("update public.profiles set role='teacher',consent_status='verified' where id=$1", [reviewer]);
+    await db.query(
+      "insert into private.classroom_staff(classroom_id,user_id,permissions,expires_at) values($1,$2,array['review'],now()+interval '1 day')",
+      [c, reviewer],
+    );
+    const names = Array.from({ length: 32 }, (_, i) => "CI 학습자 " + String(i + 1).padStart(2, "0"));
+    await db.query(
+      "insert into auth.users(id,raw_user_meta_data) select gen_random_uuid(),jsonb_build_object('display_name',name) from unnest($1::text[]) as name",
+      [names],
+    );
+    await db.query(
+      "insert into public.enrollments(classroom_id,student_id) select $1,id from public.profiles where display_name=any($2::text[])",
+      [c, names],
+    );
+    await db.query("update public.profiles set display_name='CI 학습자 다른 학급' where id=$1", [peer]);
+    await asUser(db, reviewer);
+    const nameSearch = (query: string, page = 1, classroom = c) =>
+      rpc("report_staff_name_search", [classroom, query, page]);
+    const first = await nameSearch("  ci 학습자  ");
+    const second = await nameSearch("ci 학습자", 2);
+    expect([first.total, second.total]).toEqual([32, 32]);
+    expect(first.students.map((learner: { display_name: string }) => learner.display_name)).toEqual(names.slice(0, 30));
+    expect(second.students.map((learner: { display_name: string }) => learner.display_name)).toEqual(names.slice(30));
+    expect(Object.keys(second.students[0]).sort()).toEqual(["display_name", "id"]);
+    const pending = second.students[0].id;
+    expect(await rpc("report_student_readiness", [c, [pending, peer]])).toEqual({ [pending]: "consent" });
+    expect(await forbidden(db, () => rpc("growth_report_state", [c, pending]))).toContain("BF_FORBIDDEN");
+    expect(await nameSearch("%")).toEqual({ students: [], total: 0 });
+    expect(await forbidden(db, () => nameSearch("학습자", 1, c2))).toContain("BF_FORBIDDEN");
+    await asUser(db, s);
+    expect(await forbidden(db, () => nameSearch("학습자"))).toContain("BF_FORBIDDEN");
+    await db.exec("reset role");
+    await db.query("update private.classroom_staff set expires_at=now() where classroom_id=$1 and user_id=$2", [c, reviewer]);
+    await asUser(db, reviewer);
+    expect(await forbidden(db, () => nameSearch("학습자"))).toContain("BF_FORBIDDEN");
+  });
   it("resolves off-page works by exact id and period without exposing writing text", async () => {
     await db.exec("reset role");
     await db.query(`

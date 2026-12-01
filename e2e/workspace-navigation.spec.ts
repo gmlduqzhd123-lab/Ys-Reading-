@@ -484,7 +484,8 @@ test("teacher keeps representative writing and restores the report draft after c
   const from = "2026-01-01";
   const until = info.project.name === "chromium" ? "2026-02-01"
     : info.project.name === "webkit-mobile" ? "2026-03-01" : "2026-04-01";
-  const query = new URLSearchParams({ classroom, student, from, until });
+  const q = "대표 작품";
+  const query = new URLSearchParams({ classroom, student, from, until, q });
   runtimeCheck.phase("choose-report-work-across-pages");
   await page.goto("/reports?" + query);
   await enter(page, teacher.email, teacher.password);
@@ -524,9 +525,53 @@ test("teacher keeps representative writing and restores the report draft after c
   await expect(page).toHaveURL(url => url.pathname === "/reports" && url.hash === "#report-composer" &&
     url.searchParams.get("classroom") === classroom && url.searchParams.get("student") === student &&
     url.searchParams.get("from") === from && url.searchParams.get("until") === until &&
-    url.searchParams.get("worksPage") === "2");
+    url.searchParams.get("worksPage") === "2" && url.searchParams.get("q") === q);
+  await expect(page.getByLabel("학생 이름·아이디 찾기", { exact: true })).toHaveValue(q);
   await page.getByRole("button", { name: "교사 초안 불러오기", exact: true }).click();
   await expect(teacherObservation).toHaveValue(note);
   await expect(selected).toContainText("CI 보고서 작품 21");
   await expect(selected).toContainText("CI 보고서 작품 1 ·");
+});
+
+test("joint reviewer finds a permitted student and filters saved reports independently", async ({ page, runtimeCheck }) => {
+  const { classroom, student, reviewer } = fixture.reportSelection;
+  runtimeCheck.phase("search-delegated-report-students");
+  await page.goto("/reports?classroom=" + classroom);
+  await enter(page, reviewer.email, reviewer.password);
+  const learnerSearch = page.getByLabel("학생 이름 찾기", { exact: true });
+  const learner = page.getByRole("combobox", { name: "보고서 학생", exact: true });
+  const archive = page.locator("#report-archive");
+  const archivePages = archive.getByRole("navigation", { name: "저장한 보고서 페이지" });
+  await expect(archive.getByText("활동 기간 · 학급 전체 기간", { exact: true })).toBeVisible();
+  await learnerSearch.fill("대표 작품");
+  await page.getByRole("button", { name: "학급·명단 확인", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === "대표 작품");
+  await expect(learner.locator("option", { hasText: /동의 확인 대기/ })).toBeDisabled();
+  await expect(page.getByText("현재 명단 2명 / 검색 결과 2명", { exact: true })).toBeVisible();
+  await learner.selectOption(student);
+  await page.getByLabel("시작일 · 비우면 전체 기간", { exact: true }).fill("2026-03-01");
+  await page.getByLabel("종료일", { exact: true }).fill("2026-03-31");
+  await page.getByRole("button", { name: "성장 기록 불러오기", exact: true }).click();
+  await expect(page.locator("#report-composer")).toBeVisible();
+
+  runtimeCheck.phase("filter-saved-covered-period-and-state");
+  await archive.getByLabel("보관함 활동 시작일", { exact: true }).fill("2026-01-01");
+  await archive.getByLabel("보관함 활동 종료일", { exact: true }).fill("2026-01-31");
+  await archive.getByRole("combobox", { name: "보관함 공개 상태", exact: true }).selectOption("reviewed");
+  await archive.getByRole("button", { name: "보관함 검색", exact: true }).click();
+  await expect(archivePages).toContainText("11건 · 1페이지");
+  await expect(archive.getByRole("heading", { name: /CI 3월 검토|CI 1월 초안|CI 1월 공개 취소|CI 학급 전체 기간/ })).toHaveCount(0);
+  await expect(archive.getByText("활동 기간 · 2026-01-01 ~ 2026-01-31", { exact: true })).toHaveCount(10);
+  await archivePages.getByRole("link", { name: "다음 보고서", exact: true }).click();
+  await expect(archivePages).toContainText("11건 · 2페이지");
+  await expect(archive.getByRole("heading", { name: "CI 1월 검토 01 · 1판", exact: true })).toBeVisible();
+  await expect(archive.getByText("활동 기간 · 2026-01-01 ~ 2026-01-31", { exact: true })).toHaveCount(1);
+  await expect(learnerSearch).toHaveValue("대표 작품");
+  await expect(learner).toHaveValue(student);
+  await expect(page.getByLabel("시작일 · 비우면 전체 기간", { exact: true })).toHaveValue("2026-03-01");
+
+  await archive.getByRole("combobox", { name: "보관함 공개 상태", exact: true }).selectOption("withdrawn");
+  await archive.getByRole("button", { name: "보관함 검색", exact: true }).click();
+  await expect(archivePages).toContainText("1건 · 1페이지");
+  await expect(archive.getByRole("heading", { name: "CI 1월 공개 취소 · 14판", exact: true })).toBeVisible();
 });

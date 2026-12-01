@@ -220,9 +220,25 @@ export interface StudentWorkshopActivity {
   status: "new" | ActivityAnswer["status"];
   saved_draft?: boolean;
 }
+export const studentWorkshopActivityStatuses: [string, string][] = [
+  ["draft", "쓰던 답안"],
+  ["revision_requested", "고쳐쓰기"],
+  ["new", "미제출"],
+  ["submitted", "확인 대기"],
+  ["completed", "확인 완료"],
+  ["active", "진행 중"],
+  ["closed", "마감·종료"],
+];
+export interface StudentWorkshopActivityPage {
+  items: (StudentWorkshopActivity & { closed: boolean; saved_draft: boolean })[];
+  total: number;
+  page: number;
+  size: number;
+}
 export interface ClassroomToolState {
   lists?:Record<string,{total:number;page:number;size:number}>;
   studentActivities?: { next: StudentWorkshopActivity[]; recent: StudentWorkshopActivity[] } | null;
+  studentActivityPage?: StudentWorkshopActivityPage | null;
   papers: {
     activity_id: string;
     student_id: string;
