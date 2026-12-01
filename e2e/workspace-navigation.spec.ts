@@ -546,7 +546,7 @@ test("joint reviewer finds a permitted student and filters saved reports indepen
   await learnerSearch.fill("대표 작품");
   await page.getByRole("button", { name: "학급·명단 확인", exact: true }).click();
   await expect(page).toHaveURL(url => url.searchParams.get("q") === "대표 작품");
-  await expect(learner.locator("option", { hasText: /동의 확인 대기/ })).toBeDisabled();
+  await expect(learner.locator("option:disabled", { hasText: /동의 확인 대기/ })).toHaveCount(1);
   await expect(page.getByText("현재 명단 2명 / 검색 결과 2명", { exact: true })).toBeVisible();
   await learner.selectOption(student);
   await page.getByLabel("시작일 · 비우면 전체 기간", { exact: true }).fill("2026-03-01");
