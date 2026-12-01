@@ -14,7 +14,7 @@ concurrency:
 jobs:
   isolated-classroom:
     name: ${{ github.event_name == 'push' && 'isolated-classroom' || format('isolated-classroom ({0})', github.event_name) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,14 +33,19 @@ jobs:
       - name: Verify database and worker compatibility
         run: node scripts/check-release-contract.mjs
       - run: npm run build
-      - name: Install Playwright browsers and Linux dependencies
-        timeout-minutes: 10
+      - name: Install Playwright Linux dependencies
+        timeout-minutes: 12
         run: |
-          if timeout --kill-after=15s 4m npx --no-install playwright install --with-deps chromium webkit; then
-            exit 0
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "2";' \
+            | sudo tee /etc/apt/apt.conf.d/99-bookforest-ci >/dev/null
+          npx --no-install playwright install-deps chromium webkit
+      - name: Install Playwright browsers
+        timeout-minutes: 7
+        run: |
+          if ! npx --no-install playwright install chromium webkit; then
+            echo '::warning::Playwright browser download failed. Retrying once.'
+            npx --no-install playwright install chromium webkit
           fi
-          echo '::warning::Playwright setup failed or exceeded four minutes. Retrying once.'
-          timeout --kill-after=15s 4m npx --no-install playwright install --with-deps chromium webkit
       - name: Verify classroom and teacher journey
         id: classroom
         run: npx playwright test --project chromium
