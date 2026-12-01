@@ -372,7 +372,7 @@ fixtureSql(`
   where id='${reportReviewerId}';
   insert into public.classrooms(id,name,teacher_id,created_at)
   values('${reportClassroom}','햇살 보고서 검사 학급','${accounts[1].id}','2020-01-02');
-  insert into public.classroom_staff(classroom_id,user_id,permissions,expires_at)
+  insert into private.classroom_staff(classroom_id,user_id,permissions,expires_at)
   values('${reportClassroom}','${reportReviewerId}',array['review'],now()+interval '1 day');
   insert into public.enrollments(classroom_id,student_id)
   values('${reportClassroom}','${reportStudentId}'),('${reportClassroom}','${pendingReportStudent.user.id}');
