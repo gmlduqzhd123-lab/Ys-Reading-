@@ -436,7 +436,11 @@ test("teacher roster search keeps the class-wide readiness summary and class lin
   const teacher = fixture.accounts[1];
   runtimeCheck.phase("open-class-readiness");
   await page.goto("/operations?classroom=" + classroom);
-  await enter(page, teacher.email, teacher.password);
+  const passwordLogin = page.locator("details.login-password-option");
+  await passwordLogin.getByText("이메일과 비밀번호로 로그인", { exact: true }).click();
+  await passwordLogin.getByLabel("선생님 이메일", { exact: true }).fill(teacher.email);
+  await passwordLogin.getByLabel("비밀번호", { exact: true }).fill(teacher.password);
+  await passwordLogin.getByRole("button", { name: "비밀번호로 로그인", exact: true }).click();
   const readiness = page.locator('dl[aria-label="학급 전체 참여 준비"]');
   await expect(readiness).toContainText(/학급 전체\s*[1-9]\d*명/);
   const summary = await readiness.innerText();
