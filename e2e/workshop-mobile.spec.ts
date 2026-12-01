@@ -209,10 +209,13 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await expect(
     activity.getByText("나의 1번째 제출 · 선생님 확인 대기", { exact: true }),
   ).toBeVisible();
+  errors[1].phase("student-submitted-activity-overview");
+  const refreshedMenu = student.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/classroom-navigation" && response.request().method() === "GET");
   await student.goto(path("today"));
   await expect(actionable).toHaveCount(0);
   await expect(submitted.getByRole("link", { name: "내 답안 보기", exact: true })).toBeVisible();
-  await student.goto(path("activities"));
+  expect((await refreshedMenu).ok()).toBe(true);
   await teacher.reload();
   const feedback = teacher.getByRole("textbox", {
     name: "CI 공방 학생에게 피드백",
