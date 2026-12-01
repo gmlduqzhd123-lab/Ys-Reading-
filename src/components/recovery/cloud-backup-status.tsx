@@ -7,6 +7,7 @@ export async function CloudBackupStatus() {
     healthy: boolean;
     storedAt: string | null;
     verifiedAt: string | null;
+    lastVerifiedAt?: string | null;
   } | null = null;
   try {
     if (c) {
@@ -23,6 +24,8 @@ export async function CloudBackupStatus() {
       if (r.ok) state = await r.json();
     }
   } catch {}
+  const restoredAt = state?.lastVerifiedAt ?? state?.verifiedAt;
+  const restoredMs = Date.parse(restoredAt ?? "");
   return (
     <section className="panel">
       <h2>PC와 독립된 암호화 서버 백업</h2>
@@ -41,10 +44,10 @@ export async function CloudBackupStatus() {
               : "최근 48시간 안의 암호화 서버 백업을 확인해 주세요."}
       </p>
       <p>
-        별도 PostgreSQL 복원 검사:{" "}
-        {state?.verifiedAt
-          ? formatOperationsDate(state.verifiedAt)
-          : "아직 검증 기록 없음"}
+        마지막 별도 PostgreSQL 복원 검사 ·{" "}
+        {restoredAt && Number.isFinite(restoredMs)
+          ? <><time dateTime={new Date(restoredMs).toISOString()}>{formatOperationsDate(restoredAt)}</time>{" "}한국 시각</>
+          : "복원 검사 시각 미확인"}
       </p>
       <p className="form-help">
         파일 생성·읽기 대조와 DB 복원 검사는 별도로 표시합니다. 같은 Supabase

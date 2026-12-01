@@ -41,5 +41,5 @@ export function readPendingAssignments(storage: Pick<Storage, "key" | "length" |
 export function knownActivityAssignmentFailure(error: unknown) {
   if (error instanceof z.ZodError) return true;
   if (!error || typeof error !== "object" || !("message" in error)) return false;
-  return typeof error.message === "string" && /^(BF_INVALID_INPUT|BF_INVALID_DEADLINE|BF_STALE|BF_CONFIRM_REQUIRED|BF_CLASS_ARCHIVED|BF_FORBIDDEN|BF_ACCOUNT_CHANGED)$/.test(error.message);
+  return typeof error.message === "string" && /^(BF_INVALID_INPUT|BF_INVALID_DEADLINE|BF_STALE|BF_CONFIRM_REQUIRED|BF_CLASS_ARCHIVED|BF_ACTIVITY_CLOSED|BF_FORBIDDEN|BF_ACCOUNT_CHANGED)$/.test(error.message);
 }

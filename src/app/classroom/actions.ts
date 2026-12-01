@@ -10,6 +10,7 @@ import {
 } from "@/lib/classroom-tools";
 import { z } from "zod";
 import { assignmentReceiptInput, knownActivityAssignmentFailure } from "@/lib/workshop-assignment-recovery";
+import { workshopSubmissionReceipt, workshopSubmissionReceiptInput } from "@/lib/workshop-submission-recovery";
 export async function classroomToolCommand(input: unknown) {
   try {
     const v = toolInput.parse(input),
@@ -53,6 +54,29 @@ export async function classroomAssignmentReceipt(input: unknown) {
     return { ok: false as const, message: toolError(e) };
   }
 }
+
+export async function classroomSubmissionReceipt(input: unknown) {
+  try {
+    const v = workshopSubmissionReceiptInput.parse(input);
+    const p = await requireProfile();
+    if (p.id !== v.owner || p.role !== "student" || p.consent_status !== "verified")
+      throw Error("BF_FORBIDDEN");
+    const c = await createClient();
+    const r = await c.rpc("workshop_submission_receipt", {
+      p_classroom: v.classroom,
+      p_activity: v.activity,
+      p_base_version: v.baseVersion,
+      p_request: v.request,
+    }).abortSignal(AbortSignal.timeout(8000));
+    if (r.error) throw r.error;
+    const receipt = workshopSubmissionReceipt.parse(r.data);
+    if (receipt && receipt.version !== v.baseVersion + 1) throw Error("RECEIPT_MISMATCH");
+    return { ok: true as const, receipt };
+  } catch (e) {
+    return { ok: false as const, message: toolError(e) };
+  }
+}
+
 export async function classroomEvidence(
   input: unknown,
 ): Promise<{ ok: true; data: Evidence } | { ok: false; message: string }> {

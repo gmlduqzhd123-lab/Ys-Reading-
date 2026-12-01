@@ -13,6 +13,7 @@ import { ClassroomEvidence } from "./evidence";
 import { useToolAction } from "./use-tool-action";
 import { workshopHref, type WorkshopSection } from "@/lib/workshop-operations";
 import { formatOperationsDate } from "@/lib/operations";
+import { reportEvidenceContext } from "@/lib/growth-report";
 export function ClassroomWorkshop({
   owner,
   state,
@@ -182,15 +183,15 @@ export function ClassroomWorkshop({
                 {state.studentActivities.next.map((a) => (
                   <article className="tool-card" key={a.id}>
                     <h3>{a.title}</h3>
-                    <p>{a.status === "revision_requested" ? "선생님의 고쳐쓰기 요청" : "아직 제출하지 않음"}
+                    <p>{a.status === "revision_requested" ? "선생님의 고쳐쓰기 요청" : a.saved_draft ? "보관한 답안 초안" : "아직 제출하지 않음"}
                       {a.due_at && <> · 마감 <time dateTime={a.due_at}>{formatOperationsDate(a.due_at)}</time></>}
                     </p>
                     <Link
                       prefetch={false}
                       className="button button-primary"
-                      href={"/classroom/activity/" + a.id}
+                      href={"/classroom/activity/" + a.id + (a.saved_draft ? "?resume=1" : "")}
                     >
-                      {a.status === "revision_requested" ? "고쳐 쓰기" : "활동 시작"}
+                      {a.saved_draft ? "쓰던 답안 이어 쓰기" : a.status === "revision_requested" ? "고쳐 쓰기" : "활동 시작"}
                     </Link>
                   </article>
                 ))}
@@ -438,6 +439,7 @@ export function ClassroomWorkshop({
         <ClassroomEvidence
           key={initialStudent ?? "selected"}
           initialStudent={initialStudent}
+          reportContext={student ? null : reportEvidenceContext(params, state.classroom.id)}
           owner={owner}
           state={state}
           student={student}

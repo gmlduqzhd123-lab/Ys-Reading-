@@ -4,6 +4,7 @@ import Link from "next/link";
 import { workshopSearch } from "@/app/classroom/workshop-actions";
 import type { ClassroomToolState } from "@/lib/classroom-tools";
 import type { WorkshopList, WorkshopRecord } from "@/lib/workshop-operations";
+import { reportComposerHref, reportPeriod, type ReportContext } from "@/lib/growth-report";
 import { useToolAction } from "./use-tool-action";
 export function ClassroomEvidence({
   owner,
@@ -11,21 +12,23 @@ export function ClassroomEvidence({
   student,
   id = "evidence",
   initialStudent,
+  reportContext,
 }: {
   owner: string;
   state: ClassroomToolState;
   student: boolean;
   id?: string;
   initialStudent?: string;
+  reportContext?: ReportContext | null;
 }) {
   const action = useToolAction(owner, state.classroom.id),
     [selected, setSelected] = useState(
-      student ? owner : (initialStudent ?? state.today[0]?.id ?? ""),
+      student ? owner : (reportContext?.student ?? initialStudent ?? state.today[0]?.id ?? ""),
     ),
     [q, setQ] = useState(""),
     [kind, setKind] = useState("all"),
-    [from, setFrom] = useState(""),
-    [until, setUntil] = useState(""),
+    [from, setFrom] = useState(reportContext?.from ?? ""),
+    [until, setUntil] = useState(reportContext?.until ?? ""),
     [data, setData] = useState<WorkshopList<WorkshopRecord> | null>(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
@@ -84,6 +87,11 @@ export function ClassroomEvidence({
         독서·글쓰기·활동지·종이 활동의 모든 보관 기록을 검색합니다. 참여 횟수와
         점수로 학습 성취를 자동 판정하지 않습니다.
       </p>
+      {reportContext && !action.blocked && (
+        <Link className="button button-outline" href={reportComposerHref(reportContext)}>
+          성장 보고서 초안으로 돌아가기
+        </Link>
+      )}
       <form
         className="tool-filter-form"
         onSubmit={(e) => {
@@ -105,6 +113,9 @@ export function ClassroomEvidence({
                 onChange={(e) => setSelected(e.target.value)}
               >
                 <option value="">학생 선택</option>
+                {reportContext && !state.today.some((s) => s.id === reportContext.student) && (
+                  <option value={reportContext.student}>보고서에서 선택한 학생</option>
+                )}
                 {state.today.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -213,15 +224,13 @@ export function ClassroomEvidence({
               </button>
             )}
           </nav>
-          {!student && (
+          {!student && !reportContext && (
             <Link
               className="button button-primary"
-              href={
-                "/reports?classroom=" +
-                state.classroom.id +
-                "&student=" +
-                selected
-              }
+              href={reportComposerHref({
+                classroom: state.classroom.id, student: selected,
+                ...(reportPeriod(from, until) ?? { from: null, until: null }),
+              })}
             >
               이 학생의 성장 보고서 준비
             </Link>

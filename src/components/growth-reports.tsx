@@ -16,6 +16,7 @@ import {
 } from "@/app/reports/actions";
 import {
   reportCounts,
+  reportEvidenceHref,
   reportWorkIds,
   type GrowthReport,
   type ReportState,
@@ -63,7 +64,8 @@ export function ReportComposer({
     [sources, setSources] = useState<string[]>([]),
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
-    [message, setMessage] = useState("");
+    [message, setMessage] = useState(""),
+    [openingEvidence, setOpeningEvidence] = useState(false);
   const [paging, startPaging] = useTransition();
   const { classroom: { id: classroom }, student: { id: student }, from, until } = state;
   const request = useRef(crypto.randomUUID());
@@ -101,6 +103,21 @@ export function ReportComposer({
       request.current = crypto.randomUUID();
     },
   });
+  const evidenceHref = reportEvidenceHref({
+    classroom, student, from, until, worksPage: state.page, evidencePage: state.evidencePage,
+  });
+  const draftNeedsAttention = draft.blocked || draft.conflict || draft.paused || !!draft.candidate;
+  useEffect(() => {
+    if (!openingEvidence) return;
+    if (draftNeedsAttention) {
+      setOpeningEvidence(false);
+      return;
+    }
+    if (!draft.unsaved) {
+      setOpeningEvidence(false);
+      router.push(evidenceHref);
+    }
+  }, [openingEvidence, draftNeedsAttention, draft.unsaved, evidenceHref, router]);
   useEffect(() => {
     if (!verifyWorks.length || workLookupFailed) return;
     let current = true;
@@ -137,20 +154,21 @@ export function ReportComposer({
     );
   }
   return (
-    <section className="panel">
+    <section className="panel" id="report-composer">
       <h2>{state.student.name}의 보고서 준비</h2>
-      <Link
+      <button
+        type="button"
         className="button button-outline"
-        href={
-          "/classroom?classroom=" +
-          state.classroom.id +
-          "&section=evidence&student=" +
-          state.student.id +
-          "#evidence"
-        }
+        disabled={openingEvidence || draft.blocked}
+        onClick={() => {
+          if (draft.unsaved) setOpeningEvidence(true);
+          else router.push(evidenceHref);
+        }}
       >
-        독서·글쓰기·수업 활동의 원기록 확인
-      </Link>
+        {openingEvidence
+          ? "초안을 임시 보관하고 원기록을 열어요."
+          : "독서·글쓰기·수업 활동의 원기록 확인"}
+      </button>
       <TeacherWorkDraftNotice draft={draft} />
       <p>
         {state.classroom.name} ·{" "}
@@ -306,6 +324,7 @@ export function ReportComposer({
         <label className="field">
           선생님의 관찰과 응원
           <textarea
+            aria-label="선생님의 관찰과 응원"
             value={note}
             maxLength={2000}
             rows={5}

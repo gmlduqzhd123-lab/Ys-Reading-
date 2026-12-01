@@ -112,6 +112,51 @@ it("recovers an activity assignment after losing its response without inserting 
   expect(grants).toEqual({ anon: false, direct_read: false });
 });
 
+it("shows only the exact own activity receipt after a lost reply or a newer submission", async () => {
+  const assignedActivity = await assigned();
+  const another = await assigned();
+  const request = randomUUID();
+  const payload = { id: assignedActivity.id, version: 0, answers: { q1: "서버에 제출한 답안" } };
+  const lookup = async (cls = c, activity = assignedActivity.id, version = 0, id = request) => (
+    await one("select public.workshop_submission_receipt($1,$2,$3,$4) v", [cls, activity, version, id])
+  ).v;
+  await actor(s);
+  expect(await lookup()).toBeNull();
+  const first = await command("activity_submit", payload, request);
+  expect(await lookup()).toEqual({ id: first.id, version: 1, createdAt: expect.any(String) });
+  expect(await lookup(c, another.id)).toBeNull();
+  expect(await lookup(c, assignedActivity.id, 1)).toBeNull();
+  expect(await lookup(c, assignedActivity.id, 0, randomUUID())).toBeNull();
+  expect(await command("activity_submit", payload, request)).toEqual(first);
+  await rejects(() => command("activity_submit", { ...payload, answers: { q1: "다른 답안" } }, request), "BF_IDEMPOTENCY_CONFLICT");
+  await actor(peer);
+  expect(await lookup()).toBeNull();
+  await actor(outsider);
+  await rejects(() => lookup(), "BF_FORBIDDEN");
+  await rejects(() => lookup(c2), "BF_FORBIDDEN");
+  await actor(t);
+  await rejects(() => lookup(), "BF_FORBIDDEN");
+  await command("activity_review", { id: first.id, status: "revision_requested", feedback: "다른 근거를 생각해 봐요." });
+  await actor(s);
+  const second = await command("activity_submit", { ...payload, version: 1 }, randomUUID());
+  expect(second.version).toBe(2);
+  expect(await lookup()).toMatchObject({ id: first.id, version: 1 });
+  await actor(t);
+  await command("activity_close", { id: assignedActivity.id });
+  await actor(s);
+  expect(await lookup()).toMatchObject({ id: first.id, version: 1 });
+  await db.exec("reset role");
+  const persisted = await one("select count(*)::int n from private.activity_answers where activity_id=$1", [assignedActivity.id]);
+  expect(persisted.n).toBe(2);
+  await db.query("update public.classrooms set term_state='archived',archived_at=now() where id=$1", [c]);
+  await actor(s);
+  expect(await lookup()).toMatchObject({ id: first.id, version: 1 });
+  await db.exec("reset role");
+  await db.query("update public.profiles set consent_status='pending' where id=$1", [s]);
+  await actor(s);
+  await rejects(() => lookup(), "BF_FORBIDDEN");
+});
+
 it("ranks across the classroom before applying the small today's-activity card limit", async () => {
   await db.exec("reset role");
   const add = async (title: string, dueIn: string | null, cls = c) => (
@@ -136,6 +181,16 @@ it("ranks across the classroom before applying the small today's-activity card l
     ($4,$6,1,'{}','submitted',now()-interval '10 minutes'),
     ($5,$6,1,'{}','revision_requested',now()-interval '5 minutes')`,
     [revision, imminent, completed, submitted, expired, s, peer]);
+  await db.query(`insert into private.classroom_work_drafts(owner_id,classroom_id,scope,context,payload,revision,updated_at)
+    select d.owner_id,$1::uuid,'answer',jsonb_build_object('classroom',$1::uuid,'activity',d.activity,'version',d.base_version),
+      jsonb_build_object('answers',jsonb_build_object('q1',d.answer),'step',0),1,now()-d.ago
+    from (values
+      ($2::uuid,$3::uuid,0,'이어서 쓸 답안',interval '1 day'),
+      ($2::uuid,$4::uuid,0,'이전 판 초안',interval '1 day'),
+      ($5::uuid,$6::uuid,0,'다른 학생 초안',interval '1 day'),
+      ($2::uuid,$6::uuid,0,E'  \\n  ',interval '1 day'),
+      ($2::uuid,$4::uuid,1,'기한 지난 임시 보관',interval '8 days')
+    ) d(owner_id,activity,base_version,answer,ago)`, [c, s, imminent, revision, peer, later]);
   await actor(s);
   const result = (await one("select public.student_workshop_activities($1) v", [c])).v;
   expect(result.next.map(({ id, status }: { id: string; status: string }) => [id, status])).toEqual([
@@ -143,7 +198,9 @@ it("ranks across the classroom before applying the small today's-activity card l
   ]);
   expect(result.recent.map(({ id }: { id: string }) => id)).toEqual([expired, submitted, completed]);
   expect(JSON.stringify(result)).not.toContain(foreign);
-  expect(Object.keys(result.next[0]).sort()).toEqual(["due_at","id","status","title"]);
+  expect(result.next.map((item: { saved_draft: boolean }) => item.saved_draft)).toEqual([false, true, false]);
+  expect(Object.keys(result.next[0]).sort()).toEqual(["due_at","id","saved_draft","status","title"]);
+  expect(JSON.stringify(result)).not.toContain("이어서 쓸 답안");
   await rejects(() => one("select public.student_workshop_activities($1) v",[c2]), "BF_FORBIDDEN");
 });
 beforeAll(async () => {

@@ -210,6 +210,84 @@ describe("Reviewed reports and privacy operations", () => {
       await forbidden(db, () => rpc("growth_report_state", [c2, peer])),
     ).toContain("BF_FORBIDDEN");
   });
+  it("saves frozen classroom evidence for delegated reviewers within their active class and student scope", async () => {
+    const reviewer = randomUUID(), reader = randomUUID();
+    const ownActivity = randomUUID(), otherActivity = randomUUID();
+    await db.query(
+      "insert into auth.users(id) values($1),($2)",
+      [reviewer, reader],
+    );
+    await db.query(
+      "update public.profiles set role='teacher',consent_status='verified' where id=any($1::uuid[])",
+      [[reviewer, reader]],
+    );
+    await db.query(
+      "insert into private.classroom_staff(classroom_id,user_id,permissions,expires_at) values($1,$2,array['review'],now()+interval '1 day'),($1,$3,array['read'],now()+interval '1 day')",
+      [c, reviewer, reader],
+    );
+    await db.query(
+      "insert into private.class_activities(id,classroom_id,snapshot) values($1,$2,jsonb_build_object('title','교사가 살핀 종이 활동')),($3,$4,jsonb_build_object('title','다른 반 활동'))",
+      [ownActivity, c, otherActivity, c2],
+    );
+    await db.query(
+      "insert into private.paper_activity_checks(activity_id,student_id,teacher_id,note,created_at) values($1,$2,$3,'원문에서 근거를 찾았어요','2026-03-02T02:00:00Z'),($4,$5,$6,'다른 반 관찰','2026-03-02T02:00:00Z')",
+      [ownActivity, s, t, otherActivity, peer, other],
+    );
+    const from = "2026-03-01", until = "2026-03-31";
+    const source = "paper:" + ownActivity;
+    await asUser(db, t);
+    const ownerState = await rpc("growth_report_state", [c, s, from, until, 1]);
+    const owner = await rpc("create_classroom_report", [
+      c, s, from, until, [], "담임 관찰 기록", "근거를 확인했어요",
+      ownerState.latestVersion, randomUUID(), ownerState.sourceToken, [source],
+    ]);
+    expect(owner.version).toBe(1);
+
+    await asUser(db, reviewer);
+    const reviewState = await rpc("growth_report_state", [c, s, from, until, 1]);
+    const report = (sources = [source], key = randomUUID(), learner = s) =>
+      rpc("create_classroom_report", [
+        c, learner, from, until, [], "공동교사 관찰 기록", "근거를 확인했어요",
+        reviewState.latestVersion, key, reviewState.sourceToken, sources,
+      ]);
+    expect(await forbidden(db, () => report(["paper:" + otherActivity]))).toContain("BF_FORBIDDEN");
+    expect(await forbidden(db, () => report([source], randomUUID(), peer))).toContain("BF_FORBIDDEN");
+    const key = randomUUID();
+    const saved = await report([source], key);
+    expect(saved.version).toBe(2);
+    expect(await report([source], key)).toEqual(saved);
+    const persisted = await db.query(
+      "select created_by, published_at, snapshot->'sources' as sources from public.term_reports where id=$1",
+      [saved.id],
+    );
+    expect(persisted.rows).toEqual([{
+      created_by: reviewer,
+      published_at: null,
+      sources: [expect.objectContaining({
+        key: source,
+        title: "교사가 살핀 종이 활동",
+        body: "원문에서 근거를 찾았어요",
+      })],
+    }]);
+
+    for (const actor of [reader, other, s]) {
+      await asUser(db, actor);
+      expect(await forbidden(db, () => report([source], key))).toContain("BF_FORBIDDEN");
+    }
+    await db.exec("reset role");
+    await db.query("update public.profiles set consent_status='pending' where id=$1", [s]);
+    await asUser(db, reviewer);
+    expect(await forbidden(db, () => report([source], key))).toContain("BF_FORBIDDEN");
+    await db.exec("reset role");
+    await db.query("update public.profiles set consent_status='verified' where id=$1", [s]);
+    await asUser(db, t);
+    expect(await rpc("collaboration_command", [
+      "revoke_staff", { classroom: c, target: reviewer, revision: 1 }, randomUUID(),
+    ])).toEqual({ revoked: true });
+    await asUser(db, reviewer);
+    expect(await forbidden(db, () => report([source], key))).toContain("BF_FORBIDDEN");
+    expect(await forbidden(db, () => report())).toContain("BF_FORBIDDEN");
+  });
   it("requires teacher review and preserves immutable, versioned first and final work snapshots", async () => {
     await asUser(db, t);
     expect(await forbidden(db, () => create({ confirmed: false }))).toContain(

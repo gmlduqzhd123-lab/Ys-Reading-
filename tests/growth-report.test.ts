@@ -1,5 +1,49 @@
 import { it, expect } from "vitest";
-import { reportBundle, type GrowthReport } from "@/lib/growth-report";
+import {
+  reportBundle,
+  reportComposerHref,
+  reportEvidenceContext,
+  reportEvidenceHref,
+  reportPeriod,
+  type GrowthReport,
+} from "@/lib/growth-report";
+
+it("returns to the same student, period and pages after opening classroom records", () => {
+  const classroom = "10000000-0000-4000-8000-000000000001";
+  const context = {
+    classroom,
+    student: "10000000-0000-4000-8000-000000000002",
+    from: "2026-03-01",
+    until: "2026-04-30",
+    worksPage: 2,
+    evidencePage: 3,
+  };
+  const source = new URL(reportEvidenceHref(context), "https://report.example");
+  expect([source.pathname, source.hash]).toEqual(["/classroom", "#evidence"]);
+  const params = Object.fromEntries(source.searchParams);
+  const returning = reportEvidenceContext({ ...params, next: "/outside" }, classroom);
+  expect(returning).toEqual(context);
+  const composer = new URL(reportComposerHref(returning!), source.origin);
+  expect([composer.pathname, composer.hash]).toEqual(["/reports", "#report-composer"]);
+  expect(Object.fromEntries(composer.searchParams)).toEqual({
+    ...context, worksPage: "2", evidencePage: "3",
+  });
+  expect(reportEvidenceContext(params, context.student)).toBeNull();
+  expect(reportEvidenceContext({ ...params, section: "today" }, classroom)).toBeNull();
+  expect(reportEvidenceContext({ ...params, report: undefined }, classroom)).toBeNull();
+  expect(reportEvidenceContext({ ...params, student: "invalid" }, classroom)).toBeNull();
+});
+
+it("accepts the whole report period and rejects invalid date ranges", () => {
+  expect(reportPeriod(undefined, "")).toEqual({ from: null, until: null });
+  expect(reportPeriod("2026-03-01", "2026-03-01")).toEqual({
+    from: "2026-03-01", until: "2026-03-01",
+  });
+  expect(reportPeriod("2026-03-01", undefined)).toBeNull();
+  expect(reportPeriod("2026-02-29", "2026-03-01")).toBeNull();
+  expect(reportPeriod("2026-03-01", "2026-02-28")).toBeNull();
+  expect(reportPeriod("2020-01-01", "2026-01-01")).toBeNull();
+});
 it("preserves factual counts, teacher text and first/final work without inventing assessment", () => {
   const r: GrowthReport = {
     id: "report",

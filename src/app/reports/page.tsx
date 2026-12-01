@@ -11,6 +11,7 @@ import {
 } from "@/components/growth-reports";
 import {
   reportStudentReadinessLabels,
+  reportPeriod,
   type GrowthReport,
   type ReportState,
   type ReportStudentReadiness,
@@ -76,12 +77,7 @@ export default async function ReportsPage({
     );
   const from = params.from || null,
     until = params.until || null,
-    datesValid =
-      (!from && !until) ||
-      (z.iso.date().safeParse(from).success &&
-        z.iso.date().safeParse(until).success &&
-        from! <= until! &&
-        (Date.parse(until!) - Date.parse(from!)) / 86400000 <= 1096);
+    datesValid = reportPeriod(from, until) !== null;
   let query = c
     .from("term_reports")
     .select("*", { count: "exact" })

@@ -18,10 +18,20 @@ describe("Trusted independent monitoring", () => {
   });
   it("never labels ciphertext creation as a successful restore of the latest archive",async()=>{
     await db.query("insert into private.cloud_backup_config(public_key) values($1)",["A".repeat(88)]);
-    await db.exec("insert into private.cloud_backup_jobs(purpose,status,created_at,verified_at) values('backup','stored',now()-interval '1 hour',now()-interval '30 minutes'),('backup','stored',now(),null)");
+    const previousVerification = new Date(Date.now() - 1800000).toISOString();
+    await db.query(
+      "insert into private.cloud_backup_jobs(purpose,status,created_at,verified_at) values " +
+      "('backup','stored',now()-interval '1 hour',$1),('backup','stored',now(),null),('download','stored',now(),now())",
+      [previousVerification],
+    );
     await db.exec("set role anon");
     const value=(await db.query<{v:any}>("select public.service_cloud_backup_health() v")).rows[0].v;
     expect(value).toMatchObject({configured:true,healthy:true,restoreVerified:false,verifiedAt:null,separateProvider:false});
+    expect(new Date(value.lastVerifiedAt).toISOString()).toBe(previousVerification);
+    expect(Object.keys(value).sort()).toEqual([
+      "configured", "healthy", "lastVerifiedAt", "restoreVerified", "separateProvider",
+      "state", "storage", "storedAt", "verifiedAt",
+    ]);
   });
   it("denies anonymous cloud jobs and permits a service worker to consume a capability once",async()=>{
     await db.query("insert into private.cloud_backup_config(public_key) values($1)",["A".repeat(88)]);

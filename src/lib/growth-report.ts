@@ -1,6 +1,75 @@
 import type { ExportBundle } from "./export-documents";
 import type { ReportEvidence } from "./workshop-operations";
+import { pageDestination } from "./login-entry";
 import { z } from "zod";
+
+type ReportPeriod = { from: string | null; until: string | null };
+export type ReportContext = ReportPeriod & {
+  classroom: string;
+  student: string;
+  worksPage?: number;
+  evidencePage?: number;
+};
+
+const reportDate = z.iso.date();
+export function reportPeriod(first: unknown, last: unknown): ReportPeriod | null {
+  if ((first == null || first === "") && (last == null || last === ""))
+    return { from: null, until: null };
+  const from = reportDate.safeParse(first);
+  const until = reportDate.safeParse(last);
+  if (
+    !from.success ||
+    !until.success ||
+    from.data > until.data ||
+    Date.parse(until.data) - Date.parse(from.data) > 1096 * 86400000
+  ) return null;
+  return { from: from.data, until: until.data };
+}
+
+export function reportEvidenceContext(
+  params: Record<string, string | undefined>,
+  classroom: string,
+): ReportContext | null {
+  if (
+    params.section !== "evidence" ||
+    params.report !== "1" ||
+    params.classroom !== classroom
+  ) return null;
+  const student = z.uuid().safeParse(params.student);
+  const period = reportPeriod(params.from, params.until);
+  if (!student.success || !period) return null;
+  function page(raw: string | undefined, max: number) {
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
+  }
+  return {
+    classroom,
+    student: student.data,
+    ...period,
+    worksPage: page(params.worksPage, 100000),
+    evidencePage: page(params.evidencePage, 10000),
+  };
+}
+
+function reportQuery({ classroom, student, from, until, worksPage, evidencePage }: ReportContext) {
+  return {
+    classroom,
+    student,
+    from: from ?? undefined,
+    until: until ?? undefined,
+    worksPage: worksPage && worksPage > 1 ? String(worksPage) : undefined,
+    evidencePage: evidencePage && evidencePage > 1 ? String(evidencePage) : undefined,
+  };
+}
+
+export function reportEvidenceHref(context: ReportContext) {
+  return pageDestination("/classroom", { ...reportQuery(context), section: "evidence", report: "1" }) + "#evidence";
+}
+
+export function reportComposerHref(context: ReportContext) {
+  return pageDestination("/reports", reportQuery(context)) + "#report-composer";
+}
+
 export type ReportStudentReadiness = "ready" | "inactive" | "consent" | "password" | "unavailable";
 export const reportStudentReadinessLabels: Record<ReportStudentReadiness, string> = {
   ready: "참여 준비 완료",

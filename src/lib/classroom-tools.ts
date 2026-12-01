@@ -218,6 +218,7 @@ export interface StudentWorkshopActivity {
   title: string;
   due_at: string | null;
   status: "new" | ActivityAnswer["status"];
+  saved_draft?: boolean;
 }
 export interface ClassroomToolState {
   lists?:Record<string,{total:number;page:number;size:number}>;

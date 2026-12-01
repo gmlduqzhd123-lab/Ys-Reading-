@@ -36,6 +36,7 @@ export function useWorkshopDraft({
   apply,
   enabled = true,
   saveEnabled = true,
+  resumeOnOpen = false,
 }: {
   owner: string;
   scope: WorkshopDraftScope;
@@ -44,6 +45,7 @@ export function useWorkshopDraft({
   apply: (p: WorkPayload) => void;
   enabled?: boolean;
   saveEnabled?: boolean;
+  resumeOnOpen?: boolean;
 }) {
   const contextKey = draftKey(context),
     valueKey = draftKey(payload),
@@ -65,6 +67,7 @@ export function useWorkshopDraft({
     inFlight = useRef<Promise<DraftReply> | null>(null),
     request = useRef<{ hash: string; id: string } | null>(null),
     failures = useRef(0),
+    resumePending = useRef(resumeOnOpen),
     clearing = useRef(false),
     identity = useRef(owner + scope + contextKey);
   const readyRef = useRef(ready);
@@ -125,7 +128,19 @@ export function useWorkshopDraft({
         }
         revision.current = r.revision;
         setSavedAt(r.payload ? (r.updatedAt ?? "") : "");
-        setCandidate(r.payload ?? null);
+        const resume = resumePending.current;
+        resumePending.current = false;
+        if (resume && r.payload) {
+          try {
+            ref.current.apply(r.payload);
+            saved.current = draftKey(r.payload);
+            setCandidate(null);
+            setMessage("쓰던 답안을 불러왔어요.");
+          } catch (error) {
+            setCandidate(r.payload);
+            setMessage(error instanceof Error ? error.message : "초안을 불러오지 못했어요.");
+          }
+        } else setCandidate(r.payload ?? null);
         setReady(true);
       })
       .catch(() => {

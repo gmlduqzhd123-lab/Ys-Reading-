@@ -465,10 +465,13 @@ test("teacher roster search keeps the class-wide readiness summary and class lin
   await expect(counts).toHaveText(summary);
 });
 
-test("teacher keeps representative writing selected across report pages", async ({ page, runtimeCheck }) => {
+test("teacher keeps representative writing and restores the report draft after checking evidence", async ({ page, runtimeCheck }, info) => {
   const { classroom, student } = fixture.reportSelection;
   const teacher = fixture.accounts[1];
-  const query = new URLSearchParams({ classroom, student, section: "evidence" });
+  const from = "2026-01-01";
+  const until = info.project.name === "chromium" ? "2026-02-01"
+    : info.project.name === "webkit-mobile" ? "2026-03-01" : "2026-04-01";
+  const query = new URLSearchParams({ classroom, student, from, until });
   runtimeCheck.phase("choose-report-work-across-pages");
   await page.goto("/reports?" + query);
   await enter(page, teacher.email, teacher.password);
@@ -482,5 +485,30 @@ test("teacher keeps representative writing selected across report pages", async 
   await expect(choices.getByText("대표 작품 2편 선택", { exact: true })).toBeVisible();
   await choices.getByRole("button", { name: "이전 작품", exact: true }).click();
   await expect(choices.getByRole("checkbox", { name: /CI 보고서 작품 21 ·/ })).toBeChecked();
+  await expect(selected).toContainText("CI 보고서 작품 1 ·");
+  await choices.getByRole("button", { name: "다음 작품", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("worksPage") === "2");
+
+  runtimeCheck.phase("check-original-writing-and-return-to-report-draft");
+  const note = "발표 전에 원기록을 다시 확인했어요.";
+  const teacherObservation = page.getByRole("textbox", { name: "선생님의 관찰과 응원" });
+  await teacherObservation.fill(note);
+  await page.getByRole("button", { name: "독서·글쓰기·수업 활동의 원기록 확인" }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/classroom" && url.hash === "#evidence" &&
+    url.searchParams.get("classroom") === classroom && url.searchParams.get("student") === student);
+  await expect(page.getByLabel("근거를 살펴볼 학생")).toHaveValue(student);
+  await expect(page.getByLabel("성장 근거 시작일")).toHaveValue(from);
+  await expect(page.getByLabel("성장 근거 종료일")).toHaveValue(until);
+  await page.getByRole("button", { name: "독서·글쓰기·수업 활동 근거 불러오기" }).click();
+  await expect(page.getByText("CI 보고서 작품 21 · 1번째 글", { exact: true })).toBeVisible();
+  await page.getByLabel("성장 근거 시작일").fill("2026-01-02");
+  await page.getByRole("link", { name: "성장 보고서 초안으로 돌아가기" }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/reports" && url.hash === "#report-composer" &&
+    url.searchParams.get("classroom") === classroom && url.searchParams.get("student") === student &&
+    url.searchParams.get("from") === from && url.searchParams.get("until") === until &&
+    url.searchParams.get("worksPage") === "2");
+  await page.getByRole("button", { name: "교사 초안 불러오기", exact: true }).click();
+  await expect(teacherObservation).toHaveValue(note);
+  await expect(selected).toContainText("CI 보고서 작품 21");
   await expect(selected).toContainText("CI 보고서 작품 1 ·");
 });

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import type {
   ClassroomToolState,
   ClassActivity,
@@ -14,18 +15,25 @@ import { useWorkshopDraft, WorkshopDraftNotice } from "./work-draft";
 import { workshopDraftPayloads } from "@/lib/workshop-operations";
 import { ActivitySchedule } from "./schedule";
 import { WorkshopListControls } from "./list-controls";
+import { ActivitySubmissionRecovery, useActivitySubmissionRecovery } from "./activity-submission-recovery";
 function StudentActivity({
   owner,
   classroom,
   activity,
   previous,
   archived,
+  resumeDraft,
+  receiptConfirmation,
+  onReceiptConfirmed,
 }: {
   owner: string;
   classroom: string;
   activity: ClassActivity;
   previous?: ActivityAnswer;
   archived: boolean;
+  resumeDraft: boolean;
+  receiptConfirmation?: string;
+  onReceiptConfirmed: (message: string) => void;
 }) {
   const action = useToolAction(owner, classroom),
     [answers, setAnswers] = useState<Record<string, string | number>>(
@@ -40,16 +48,19 @@ function StudentActivity({
       !activity.active ||
       (activity.due_at && Date.parse(activity.due_at) <= Date.now()),
     locked = sent || (!!previous && previous.status !== "revision_requested");
+  const baseVersion = previous?.version ?? 0;
+  const submission = useActivitySubmissionRecovery(owner, classroom, activity.id, baseVersion, action.blocked);
   const draft = useWorkshopDraft({
     owner,
     scope: "answer",
     context: {
       classroom,
       activity: activity.id,
-      version: previous?.version ?? 0,
+      version: baseVersion,
     },
     payload: { answers, step },
     enabled: !locked && !closed,
+    resumeOnOpen: resumeDraft,
     apply: (p) => {
       if (!Object.keys(p).length) {
         setAnswers({});
@@ -133,6 +144,14 @@ function StudentActivity({
         </aside>
       )}
       {!closed && !locked && <WorkshopDraftNotice draft={draft} />}
+      {!action.blocked && <ActivitySubmissionRecovery
+        recovery={submission} disabled={action.busy || action.blocked}
+        confirmation={receiptConfirmation}
+        onConfirmed={(item, message) => {
+          if (item.baseVersion === baseVersion) setSent(true);
+          onReceiptConfirmed(message);
+        }}
+      />}
       {!closed && !locked && (
         <form
           data-tool-dirty={Object.keys(answers).length > 0}
@@ -142,13 +161,7 @@ function StudentActivity({
               setStep(step + 1);
               return;
             }
-            if (
-              await action.run("activity_submit", {
-                id: activity.id,
-                version: previous?.version ?? 0,
-                answers,
-              })
-            ) {
+            if (await submission.submit(answers)) {
               await draft.clear().catch(() => {});
               setSent(true);
               setAnswers({});
@@ -158,7 +171,7 @@ function StudentActivity({
           <fieldset
             className="hub-fieldset"
             disabled={
-              action.busy || action.blocked || draft.blocked || !draft.ready
+              action.busy || action.blocked || submission.busy || draft.blocked || !draft.ready
             }
           >
             {quiz && (
@@ -217,9 +230,12 @@ function StudentActivity({
                   앞 문제
                 </button>
               )}
-              <button className="button button-primary">
+              <button className="button button-primary"
+                disabled={submission.waiting && (!quiz || step === questions.length - 1)}>
                 {quiz && step < questions.length - 1
                   ? "다음 생각 다리"
+                  : submission.canResend
+                    ? "답안을 확인하고 다시 제출"
                   : previous?.status === "revision_requested"
                     ? "고친 활동 제출"
                     : "활동 제출"}
@@ -230,9 +246,7 @@ function StudentActivity({
       )}
       {closed && <p>종료되었거나 마감된 활동입니다.</p>}
       <p role="status">
-        {sent
-          ? "제출했어요. 제출한 내용은 해당 버전으로 보존되며 선생님의 확인을 기다립니다."
-          : action.message}
+        {sent ? "제출했어요. 제출한 내용은 해당 버전으로 보존되며 선생님의 확인을 기다립니다." : action.message}
       </p>
     </article>
   );
@@ -492,6 +506,10 @@ export function ClassroomActivities({
   basePath?: string;
 }) {
   const action = useToolAction(owner, state.classroom.id);
+  const router = useRouter();
+  // The answer editor is keyed by version. Retain a confirmed receipt above
+  // that boundary so refreshing the latest saved version keeps it visible.
+  const [confirmation, setConfirmation] = useState<{ owner: string; activity: string; message: string }>();
   return (
     <section className="panel" id="activities">
       <h2>
@@ -543,6 +561,12 @@ export function ClassroomActivities({
             classroom={state.classroom.id}
             activity={a}
             previous={state.answers.find((w) => w.activity_id === a.id)}
+            resumeDraft={basePath === "/classroom/activity/" + a.id && params.resume === "1"}
+            receiptConfirmation={confirmation?.owner === owner && confirmation.activity === a.id ? confirmation.message : undefined}
+            onReceiptConfirmed={message => {
+              setConfirmation({ owner, activity: a.id, message });
+              router.refresh();
+            }}
           />
         ) : (
           <article className="tool-card" key={a.id}>
