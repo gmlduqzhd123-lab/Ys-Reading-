@@ -106,6 +106,7 @@ export function ReportComposer({
   const evidenceHref = reportEvidenceHref({
     classroom, student, from, until, worksPage: state.page, evidencePage: state.evidencePage,
   });
+  const checkingDraft = !draft.ready && !draft.paused;
   const draftNeedsAttention = draft.blocked || draft.conflict || draft.paused || !!draft.candidate;
   useEffect(() => {
     if (!openingEvidence) return;
@@ -159,7 +160,7 @@ export function ReportComposer({
       <button
         type="button"
         className="button button-outline"
-        disabled={openingEvidence || draft.blocked}
+        disabled={openingEvidence || checkingDraft || draft.blocked}
         onClick={() => {
           if (draft.unsaved) setOpeningEvidence(true);
           else router.push(evidenceHref);
@@ -188,7 +189,7 @@ export function ReportComposer({
         제출한 횟수는 실력 향상을 자동 평가하지 않습니다. 출석 활동일은 학교
         출결과 다릅니다.
       </p>
-      <fieldset disabled={busy || draft.blocked} aria-busy={paging}>
+      <fieldset disabled={busy || checkingDraft || draft.blocked} aria-busy={paging || checkingDraft}>
         <legend>대표 작품 선택 · 최대 3편</legend>
         <p role="status">대표 작품 {works.length}편 선택</p>
         {works.length > 0 && (
