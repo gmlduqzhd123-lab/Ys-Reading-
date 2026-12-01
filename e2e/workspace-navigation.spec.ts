@@ -443,7 +443,8 @@ test("teacher roster search keeps the class-wide readiness summary and class lin
   await passwordLogin.getByRole("button", { name: "비밀번호로 로그인", exact: true }).click();
   const readiness = page.locator('dl[aria-label="학급 전체 참여 준비"]');
   await expect(readiness).toContainText(/학급 전체\s*[1-9]\d*명/);
-  const summary = await readiness.innerText();
+  const counts = readiness.locator("dd");
+  const summary = await counts.allTextContents();
   const search = page.getByRole("textbox", { name: "학생 별칭·아이디 검색", exact: true });
   const noMatch = "CI 검색 결과가 없는 준비 현황";
   await search.fill(noMatch);
@@ -451,7 +452,7 @@ test("teacher roster search keeps the class-wide readiness summary and class lin
   await page.getByRole("button", { name: "학생 찾기", exact: true }).click();
   await expect(page).toHaveURL((url) => url.searchParams.get("q") === noMatch);
   await expect(page.locator("#student-roster tbody tr")).toHaveCount(0);
-  expect(await readiness.innerText()).toBe(summary);
+  await expect(counts).toHaveText(summary);
   await expect(page.getByRole("link", { name: "다음: 독서미션 배정", exact: true }))
     .toHaveAttribute("href", "/app?view=classes&classroom=" + classroom);
   await expect(page.getByRole("link", { name: "학급 보상·상점 준비", exact: true }))
@@ -461,7 +462,7 @@ test("teacher roster search keeps the class-wide readiness summary and class lin
   await expect(page).toHaveURL((url) =>
     url.searchParams.get("classroom") === classroom && url.searchParams.get("rosterStatus") === "pending");
   await expect(page.getByRole("link", { name: "전체 학생 보기", exact: true })).toBeVisible();
-  expect(await readiness.innerText()).toBe(summary);
+  await expect(counts).toHaveText(summary);
 });
 
 test("teacher keeps representative writing selected across report pages", async ({ page, runtimeCheck }) => {
