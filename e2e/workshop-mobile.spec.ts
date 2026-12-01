@@ -426,8 +426,11 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
     teacher.getByText(title + " · 1번째 제출", { exact: true }),
   ).toBeVisible();
   await teacher
-    .getByRole("link", { name: "이 학생의 성장 보고서 준비", exact: true })
+    .getByRole("link", { name: "성장 보고서 초안으로 돌아가기", exact: true })
     .click();
+  await expect(teacher).toHaveURL(url => url.pathname === "/reports" &&
+    url.hash === "#report-composer" && url.searchParams.get("classroom") === cls &&
+    url.searchParams.get("student") === f.workshop.student.id);
   errors.forEach((check) => check.phase("report-compose"));
   const reportTitle = "CI 모바일 성장 기록";
   await teacher
