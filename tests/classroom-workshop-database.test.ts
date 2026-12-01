@@ -86,6 +86,66 @@ async function assigned(kind = "worksheet") {
   });
   return { ...a, template: template.id };
 }
+
+it("recovers an activity assignment after losing its response without inserting it twice", async () => {
+  await actor(t);
+  const template = await command("template_save", worksheet);
+  const request = randomUUID();
+  const payload = { template: template.id, revision: 1, dueAt: "", confirmed: false };
+  const receipt = async (classroom = c, data = payload, id = request) =>
+    (await one("select public.workshop_assignment_receipt($1,$2,$3) v", [classroom, id, data])).v;
+  expect(await receipt()).toBeNull();
+  const original = await command("activity_assign", payload, request);
+  expect(await receipt()).toBe(original.id);
+  expect(await receipt(c, { ...payload, confirmed: true })).toBeNull();
+  expect(await receipt(c, payload, randomUUID())).toBeNull();
+  expect(await command("activity_assign", payload, request)).toEqual(original);
+  expect((await state()).activities).toHaveLength(1);
+  await actor(t2);
+  await rejects(() => receipt(), "BF_FORBIDDEN");
+  expect(await receipt(c2)).toBeNull();
+  await actor(s);
+  await rejects(() => receipt(), "BF_FORBIDDEN");
+  const grants = await one(`select
+    has_function_privilege('anon','public.workshop_assignment_receipt(uuid,uuid,jsonb)','EXECUTE') as anon,
+    has_table_privilege('authenticated','private.classroom_tool_requests','SELECT') as direct_read`);
+  expect(grants).toEqual({ anon: false, direct_read: false });
+});
+
+it("ranks across the classroom before applying the small today's-activity card limit", async () => {
+  await db.exec("reset role");
+  const add = async (title: string, dueIn: string | null, cls = c) => (
+    await one(`insert into private.class_activities(classroom_id,snapshot,due_at,created_at)
+      values($1, $2::jsonb || jsonb_build_object('title',$3::text), now()+$4::interval, now()-interval '3 days')
+      returning id`, [cls, worksheet, title, dueIn])
+  ).id as string;
+  const revision = await add("학생의 고쳐쓰기", "2 days");
+  const imminent = await add("곧 마감하는 활동", "5 minutes");
+  const later = await add("다음 활동", "2 hours");
+  const expired = await add("마감된 활동", "-2 minutes");
+  const submitted = await add("이미 제출함", "1 minute");
+  const completed = await add("이미 확인됨", "1 minute");
+  const foreign = await add("다른 학급 활동", "1 minute", c2);
+  await db.query(`insert into private.class_activities(classroom_id,snapshot)
+    select $1, $2::jsonb from generate_series(1,35)`, [c, worksheet]);
+  await db.query(`insert into private.activity_answers(activity_id,student_id,version,answers,status,created_at) values
+    ($1,$6,1,'{}','revision_requested',now()-interval '1 day'),
+    ($2,$7,1,'{}','completed',now()),
+    ($3,$6,1,'{}','revision_requested',now()-interval '1 hour'),
+    ($3,$6,2,'{}','completed',now()-interval '15 minutes'),
+    ($4,$6,1,'{}','submitted',now()-interval '10 minutes'),
+    ($5,$6,1,'{}','revision_requested',now()-interval '5 minutes')`,
+    [revision, imminent, completed, submitted, expired, s, peer]);
+  await actor(s);
+  const result = (await one("select public.student_workshop_activities($1) v", [c])).v;
+  expect(result.next.map(({ id, status }: { id: string; status: string }) => [id, status])).toEqual([
+    [revision, "revision_requested"], [imminent, "new"], [later, "new"],
+  ]);
+  expect(result.recent.map(({ id }: { id: string }) => id)).toEqual([expired, submitted, completed]);
+  expect(JSON.stringify(result)).not.toContain(foreign);
+  expect(Object.keys(result.next[0]).sort()).toEqual(["due_at","id","status","title"]);
+  await rejects(() => one("select public.student_workshop_activities($1) v",[c2]), "BF_FORBIDDEN");
+});
 beforeAll(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(

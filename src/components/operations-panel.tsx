@@ -8,6 +8,7 @@ import {
 } from "./hub/operations-batch";
 import { useRouter } from "next/navigation";
 import { OperationsNavigation } from "./operations-navigation";
+import { withClassroom } from "@/lib/hub-navigation";
 import {
   accountOperation,
   deletionPreview,
@@ -65,6 +66,8 @@ export function OperationsPanel({
   );
   const cls = state.classes.find((c) => c.id === classId);
   const students = state.students.filter((s) => s.classroom_id === classId);
+  const readiness = state.selected === classId ? state.readiness : undefined;
+  const pendingOnly = state.pages?.rosterStatus === "pending";
   const [batch, setBatch] = useState<AccountInput | null>(null);
   const [completed, setCompleted] = useState(0);
   const [reset, setReset] = useState<{
@@ -188,21 +191,28 @@ export function OperationsPanel({
         <>
           <section className="ops-card" id="participation-readiness">
             <h2>{cls.name} · 학습 시작 준비</h2>
-            <p>
-              계정 {students.length}명 · 비밀번호 변경 대기{" "}
-              {students.filter((s) => s.must_change_password).length}명 · 동의
-              확인 대기{" "}
-              {students.filter((s) => s.consent_status !== "verified").length}명
-            </p>
+            {readiness ? (
+              <dl className="class-prep-counts" aria-label="학급 전체 참여 준비">
+                <div><dt>학급 전체</dt><dd>{readiness.total}명</dd></div>
+                <div><dt>참여 준비 완료</dt><dd>{readiness.ready}명</dd></div>
+                <div><dt>비밀번호 변경 대기</dt><dd>{readiness.passwordPending}명</dd></div>
+                <div><dt>동의 확인 대기</dt><dd>{readiness.consentPending}명</dd></div>
+                <div><dt>이용·연결 중지</dt><dd>{readiness.paused}명</dd></div>
+              </dl>
+            ) : <p>학급 전체 준비 현황을 확인하지 못했어요.</p>}
             <p>
               발급된 학생은 이 학급에 자동 연결됩니다. 별도의 초대 코드 입력
               없이 비밀번호 변경과 동의 승인을 마치면 활동을 시작할 수 있어요.
             </p>
             <div className="ops-actions">
-              <Link className="button button-outline" href="/app?view=classes">
+              {readiness && <Link
+                className="button button-outline"
+                href={withClassroom(`/operations?rosterStatus=${pendingOnly ? "all" : "pending"}#student-roster`, classId)}
+              >{pendingOnly ? "전체 학생 보기" : "참여 준비 대기 학생 보기"}</Link>}
+              <Link className="button button-outline" href={withClassroom("/app?view=classes", classId)}>
                 다음: 독서미션 배정
               </Link>
-              <Link className="button button-outline" href="/hub?tab=economy">
+              <Link className="button button-outline" href={withClassroom("/hub?tab=economy", classId)}>
                 학급 보상·상점 준비
               </Link>
             </div>
@@ -353,7 +363,7 @@ export function OperationsPanel({
               </>
             )}
           </section>
-          <section className="ops-card">
+          <section className="ops-card" id="student-roster">
             <h2>학생 명단과 계정 복구</h2>
             <div className="ops-table-wrap">
               <table className="ops-table">

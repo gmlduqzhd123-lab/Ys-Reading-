@@ -155,6 +155,39 @@ describe("Reviewed reports and privacy operations", () => {
   afterAll(() => db.close());
   beforeEach(() => db.exec("begin"));
   afterEach(() => db.exec("rollback;reset role"));
+  it("checks classroom roster eligibility and never returns another classroom's student", async () => {
+    await asUser(db, t);
+    expect(await rpc("report_student_readiness", [c, [s, peer]])).toEqual({ [s]: "ready" });
+    await db.exec("reset role");
+    await db.query("update public.profiles set consent_status='pending' where id=$1", [s]);
+    await asUser(db, t);
+    expect(await rpc("report_student_readiness", [c, [s]])).toEqual({ [s]: "consent" });
+    expect(await forbidden(db, () => rpc("report_selected_works", [c, s, null, null, [final]]))).toContain("BF_FORBIDDEN");
+    await asUser(db, other);
+    expect(await forbidden(db, () => rpc("report_student_readiness", [c, [s]]))).toContain("BF_FORBIDDEN");
+  });
+  it("resolves off-page works by exact id and period without exposing writing text", async () => {
+    await db.exec("reset role");
+    await db.query(`
+      with extra as (
+        insert into public.assignments(classroom_id, mission_id, mission_snapshot)
+        select $1, m.id, to_jsonb(m) from public.missions m cross join generate_series(1,20) where m.id=$2
+        returning id
+      )
+      insert into public.submissions(assignment_id, student_id, version, status, title, body, created_at, request_id)
+      select extra.id, $3, 1, 'completed', '최근 합성 글', '최근 합성 원문', '2026-03-03', gen_random_uuid() from extra
+    `, [c, m, s]);
+    await asUser(db, t);
+    const page1 = await rpc("growth_report_state", [c, s, null, null, 1]);
+    const page2 = await rpc("growth_report_state", [c, s, null, null, 2]);
+    expect(page1.works.some((work: { id: string }) => work.id === final)).toBe(false);
+    expect(page2.works.map((work: { id: string }) => work.id)).toEqual([final]);
+    const selected = (from: string, ids: string[]) =>
+      db.query("select * from public.report_selected_works($1,$2,$3,$4,$5)", [c, s, from, "2026-03-03", ids]);
+    expect((await selected("2026-03-01", [first, final, foreign])).rows)
+      .toEqual([{ id: final, title: "다시 생각", version: 2 }]);
+    expect((await selected("2026-03-03", [final])).rows).toEqual([]);
+  });
   it("scopes counts to class and period without duplicate books or activity days", async () => {
     await asUser(db, t);
     const v = await rpc("growth_report_state", [

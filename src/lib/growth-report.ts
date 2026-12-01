@@ -1,5 +1,20 @@
 import type { ExportBundle } from "./export-documents";
 import type { ReportEvidence } from "./workshop-operations";
+import { z } from "zod";
+export type ReportStudentReadiness = "ready" | "inactive" | "consent" | "password" | "unavailable";
+export const reportStudentReadinessLabels: Record<ReportStudentReadiness, string> = {
+  ready: "참여 준비 완료",
+  inactive: "이용·연결 중지",
+  consent: "동의 확인 대기",
+  password: "비밀번호 변경 대기",
+  unavailable: "선택 가능 여부 확인 필요",
+};
+export type SelectedReportWork = { id: string; title: string; version: number };
+
+export function reportWorkIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id): id is string => z.uuid().safeParse(id).success))].slice(0, 3);
+}
 export interface ReportSnapshot {
   sources?: ReportEvidence[];
   asOf: string;

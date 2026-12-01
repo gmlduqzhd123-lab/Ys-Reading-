@@ -4,6 +4,31 @@ import { revalidatePath } from "next/cache";
 import { requireProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import { growthTermError } from "@/lib/growth-terms";
+import type { SelectedReportWork } from "@/lib/growth-report";
+
+export async function readSelectedReportWorks(input: unknown) {
+  const v = z.object({
+    owner: z.uuid(),
+    classroom: z.uuid(),
+    student: z.uuid(),
+    from: z.iso.date().nullable(),
+    until: z.iso.date().nullable(),
+    works: z.array(z.uuid()).min(1).max(3),
+  }).parse(input);
+  const p = await requireProfile();
+  if (p.id !== v.owner || p.role !== "teacher") throw Error("BF_FORBIDDEN");
+  const c = await createClient();
+  const r = await c.rpc("report_selected_works", {
+    p_classroom: v.classroom,
+    p_student: v.student,
+    p_from: v.from,
+    p_until: v.until,
+    p_ids: v.works,
+  });
+  if (r.error) throw Error("보고서 작품을 확인하지 못했어요.");
+  return r.data as SelectedReportWork[];
+}
+
 const schema = z.object({
   classroom: z.uuid(),
   student: z.uuid(),

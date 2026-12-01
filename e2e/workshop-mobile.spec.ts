@@ -98,13 +98,47 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await template
     .getByRole("button", { name: "학급 배부 내용 확인", exact: true })
     .click();
+  errors[0].phase("restore-assignment-after-lost-reply");
+  await teacher.evaluate(() => {
+    const originalFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : null;
+      const url = new URL(request?.url ?? String(input), location.origin);
+      if (url.origin !== location.origin || url.pathname !== "/classroom" ||
+        !new Headers(init?.headers ?? request?.headers).has("next-action")) return originalFetch(input, init);
+      window.fetch = originalFetch;
+      const response = await originalFetch(input, init);
+      if (!response.ok) return response;
+      await response.text();
+      performance.mark("bf-test-assignment-response-lost");
+      throw Error("CI lost reply after activity assignment");
+    };
+  });
   await teacher
     .getByRole("button", { name: "확인하고 우리 반에 배부", exact: true })
     .click();
+  const recovery = teacher.getByRole("region", { name: "학급 배부 결과", exact: true });
+  await expect(recovery.getByText(/배부 응답을 확인하지 못했어요/)).toBeVisible();
+  expect(await teacher.evaluate(() => performance.getEntriesByName("bf-test-assignment-response-lost").length)).toBe(1);
+  await teacher.reload();
+  await recovery.getByRole("button", { name: "배부 결과 확인", exact: true }).click();
+  await expect(recovery.getByText("이 학급에 배부했어요.", { exact: true })).toBeVisible();
+  await expect(recovery.getByRole("link", { name: "배부한 활동 열기", exact: true })).toBeVisible();
   await teacher.getByRole("link", { name: "활동 확인", exact: true }).click();
   await expect(teacher).toHaveURL(/section=activities/);
+  await expect(teacher.locator("#activities").getByRole("heading", { name: title, exact: true })).toHaveCount(1);
   await login(student, f.workshop.student.loginId, f.workshop.student.password);
   await student.goto(path("today"));
+  const activityOverview = student.locator("section.panel").filter({
+    has: student.getByRole("heading", { name: "이어서 할 우리 반 활동", exact: true }),
+  });
+  const actionable = activityOverview.locator(".tool-card").filter({
+    has: student.getByRole("heading", { name: title, exact: true, level: 3 }),
+  });
+  const submitted = activityOverview.locator(".tool-card").filter({
+    has: student.getByRole("heading", { name: title, exact: true, level: 4 }),
+  });
+  await expect(actionable.getByRole("link", { name: "활동 시작", exact: true })).toBeVisible();
   const quick = student.getByLabel("오늘의 간편 독서 기록", { exact: true });
   await quick
     .getByLabel("오늘 읽은 책 제목", { exact: true })
@@ -175,6 +209,10 @@ test("mobile workshop restores drafts, reviews and exports selected evidence, an
   await expect(
     activity.getByText("나의 1번째 제출 · 선생님 확인 대기", { exact: true }),
   ).toBeVisible();
+  await student.goto(path("today"));
+  await expect(actionable).toHaveCount(0);
+  await expect(submitted.getByRole("link", { name: "내 답안 보기", exact: true })).toBeVisible();
+  await student.goto(path("activities"));
   await teacher.reload();
   const feedback = teacher.getByRole("textbox", {
     name: "CI 공방 학생에게 피드백",

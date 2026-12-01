@@ -6,6 +6,14 @@ export interface OperationsState {
     deletionPage: number;
     auditPage: number;
     q: string;
+    rosterStatus?: "all" | "pending";
+  };
+  readiness?: {
+    total: number;
+    ready: number;
+    passwordPending: number;
+    consentPending: number;
+    paused: number;
   };
   totals?: {
     students: number;

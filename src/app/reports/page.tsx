@@ -7,10 +7,17 @@ import {
   ReportComposer,
   ReportArchive,
   ReportBatch,
+  ReportReadNotice,
 } from "@/components/growth-reports";
-import type { GrowthReport, ReportState } from "@/lib/growth-report";
+import {
+  reportStudentReadinessLabels,
+  type GrowthReport,
+  type ReportState,
+  type ReportStudentReadiness,
+} from "@/lib/growth-report";
 import type { CollaborationState } from "@/lib/collaboration";
 import { pageDestination } from "@/lib/login-entry";
+import { withClassroom } from "@/lib/hub-navigation";
 export const metadata = { title: "학기 성장 보고서" };
 export default async function ReportsPage({
   searchParams,
@@ -51,10 +58,10 @@ export default async function ReportsPage({
           totals: { students: delegatedData.total },
           pages: { q: "", studentPage },
         }
-      : teacher && ownedSelected
-        ? await loadOperationsWorkspace(ownedSelected, params)
+      : staffClass?.owner && ownedSelected
+        ? await loadOperationsWorkspace(ownedSelected, params).catch(() => null)
         : null,
-    cls = workspace?.selected ?? null,
+    cls = ownedSelected ?? null,
     student = z.uuid().safeParse(params.student).success
       ? params.student
       : null,
@@ -62,6 +69,10 @@ export default async function ReportsPage({
     worksPage = Math.max(
       1,
       Math.min(100000, Math.trunc(Number(params.worksPage)) || 1),
+    ),
+    evidencePage = Math.max(
+      1,
+      Math.min(10000, Math.trunc(Number(params.evidencePage)) || 1),
     );
   const from = params.from || null,
     until = params.until || null,
@@ -71,36 +82,6 @@ export default async function ReportsPage({
         z.iso.date().safeParse(until).success &&
         from! <= until! &&
         (Date.parse(until!) - Date.parse(from!)) / 86400000 <= 1096);
-  let state: ReportState | null = null;
-  if (teacher && cls && student && datesValid) {
-    const r = await c.rpc("growth_report_state", {
-      p_classroom: cls,
-      p_student: student,
-      p_from: from,
-      p_until: until,
-      p_page: worksPage,
-    });
-    if (r.error)
-      throw Error(
-        "보고서를 준비하지 못했어요. 담당 학급·학생·기간을 확인해 주세요.",
-      );
-    state = r.data;
-    const evidencePage = Math.max(
-      1,
-      Math.min(10000, Math.trunc(Number(params.evidencePage)) || 1),
-    );
-    const evidence = await c.rpc("classroom_report_candidates", {
-      p_classroom: cls,
-      p_student: student,
-      p_from: from,
-      p_until: until,
-      p_page: evidencePage,
-    });
-    if (evidence.error) throw Error("수업 활동의 보고서 근거를 읽지 못했어요.");
-    state!.evidenceCandidates = evidence.data.items;
-    state!.evidenceTotal = evidence.data.total;
-    state!.evidencePage = evidencePage;
-  }
   let query = c
     .from("term_reports")
     .select("*", { count: "exact" })
@@ -111,9 +92,35 @@ export default async function ReportsPage({
     if (cls) query = query.eq("classroom_id", cls);
     if (student) query = query.eq("student_id", student);
   } else query = query.eq("student_id", p.id);
-  const reports = await query;
-  if (reports.error)
-    throw Error("보고서를 읽지 못했어요. 연결을 확인해 주세요.");
+  const reportQuery = cls && staffClass?.review
+    ? c.rpc("report_student_readiness", {
+        p_classroom: cls,
+        p_students: [...new Set([...(workspace?.students.map((s) => s.id) ?? []), ...(student ? [student] : [])])],
+      })
+    : null;
+  const [reports, readiness] = await Promise.all([query, reportQuery]);
+  const readinessByStudent = (readiness?.data ?? {}) as Record<string, ReportStudentReadiness>;
+  const selectedReadiness = student ? readinessByStudent[student] ?? "unavailable" : null;
+
+  let state: ReportState | null = null;
+  let workFailed = false;
+  let evidenceFailed = false;
+  if (staffClass?.review && cls && student && selectedReadiness === "ready" && datesValid) {
+    const scope = { p_classroom: cls, p_student: student, p_from: from, p_until: until };
+    const [work, evidence] = await Promise.all([
+      c.rpc("growth_report_state", { ...scope, p_page: worksPage }),
+      c.rpc("classroom_report_candidates", { ...scope, p_page: evidencePage }),
+    ]);
+    workFailed = Boolean(work.error || !work.data);
+    evidenceFailed = Boolean(evidence.error || !evidence.data);
+    if (!workFailed) state = {
+      ...(work.data as ReportState),
+      evidenceCandidates: evidence.data?.items,
+      evidenceTotal: evidence.data?.total,
+      evidencePage,
+    };
+  }
+
   function href(changes: Record<string, string>) {
     const q = new URLSearchParams(
       Object.entries(params).filter(
@@ -131,6 +138,9 @@ export default async function ReportsPage({
         활동 기록과 대표 작품을 모으고 선생님이 직접 확인한 관찰 의견을
         남깁니다. 학생 간 순위나 성적을 자동으로 매기지 않습니다.
       </p>
+      {(staff?.error || (staffClass && !workspace)) && (
+        <ReportReadNotice message="학급 학생 명단을 읽지 못했어요." label="학생 명단 다시 불러오기" />
+      )}
       {teacher && workspace && (
         <section className="panel">
           <h2>학급·학생·기간 선택</h2>
@@ -170,7 +180,7 @@ export default async function ReportsPage({
               value={workspace.pages?.studentPage ?? 1}
             />
             <label className="field">
-              보고서 학생
+              {staffClass?.review ? "보고서 학생" : "저장한 보고서의 학생"}
               <select name="student" defaultValue={student ?? ""} required>
                 <option value="">학생을 선택해 주세요</option>
                 {student &&
@@ -178,11 +188,13 @@ export default async function ReportsPage({
                   state && (
                     <option value={student}>{state.student.name}</option>
                   )}
-                {workspace.students.map((s) => (
-                  <option key={s.id} value={s.id}>
+                {workspace.students.map((s) => {
+                  const readiness = readinessByStudent[s.id] ?? "unavailable";
+                  return <option key={s.id} value={s.id} disabled={staffClass?.review === true && readiness !== "ready"}>
                     {s.display_name} · {s.login_id ?? "개인 계정"}
-                  </option>
-                ))}
+                    {staffClass?.review && readiness !== "ready" && " · " + reportStudentReadinessLabels[readiness]}
+                  </option>;
+                })}
               </select>
             </label>
             <div className="hub-row">
@@ -196,7 +208,7 @@ export default async function ReportsPage({
               </label>
             </div>
             <button className="button button-primary">
-              성장 기록 불러오기
+              {staffClass?.review ? "성장 기록 불러오기" : "저장한 보고서 찾기"}
             </button>
           </form>
           <nav className="hub-inline" aria-label="학생 명단 페이지">
@@ -227,6 +239,16 @@ export default async function ReportsPage({
           시작일·종료일을 함께 입력하고, 3년 이내의 올바른 순서로 선택해 주세요.
         </p>
       )}
+      {readiness?.error ? (
+        <ReportReadNotice message="학생의 참여 준비 상태를 확인하지 못했어요." label="참여 준비 상태 다시 확인" />
+      ) : staffClass?.review && selectedReadiness && selectedReadiness !== "ready" && (
+        <p role="status" className="notice">
+          이 학생의 보고서 작성 상태는 ‘{reportStudentReadinessLabels[selectedReadiness]}’예요.{" "}
+          {staffClass.owner && <Link href={withClassroom("/operations#participation-readiness", cls ?? undefined)}>
+            학급 참여 준비 확인
+          </Link>}
+        </p>
+      )}
       {teacher && staffClass?.review && cls && datesValid && (
         <ReportBatch
           key={JSON.stringify([cls, from, until])}
@@ -235,42 +257,40 @@ export default async function ReportsPage({
           until={until}
         />
       )}
+      {workFailed && <ReportReadNotice message="성장 기록을 준비하지 못했어요." label="성장 기록 다시 불러오기" />}
       {state && staffClass?.review && (
+        <ReportComposer
+          owner={p.id}
+          key={JSON.stringify([cls, student, from, until])}
+          state={state}
+          evidenceFailed={evidenceFailed}
+          previousWorks={worksPage > 1 ? href({ worksPage: String(worksPage - 1) }) : undefined}
+          nextWorks={worksPage * 20 < state.candidateTotal ? href({ worksPage: String(worksPage + 1) }) : undefined}
+          previousEvidence={evidencePage > 1 ? href({ evidencePage: String(evidencePage - 1) }) : undefined}
+          nextEvidence={evidencePage * 30 < (state.evidenceTotal ?? 0) ? href({ evidencePage: String(evidencePage + 1) }) : undefined}
+        />
+      )}
+      {reports.error ? (
+        <ReportReadNotice message="저장한 보고서를 읽지 못했어요." label="저장한 보고서 다시 불러오기" />
+      ) : (
         <>
-          <ReportComposer
-            owner={p.id}
-            key={JSON.stringify([cls, student, from, until, worksPage])}
-            state={state}
+          <ReportArchive
+            reports={(reports.data ?? []) as GrowthReport[]}
+            teacher={teacher && staffClass?.review === true}
           />
-          <nav className="hub-inline" aria-label="대표 작품 페이지">
-            {worksPage > 1 && (
-              <Link href={href({ worksPage: String(worksPage - 1) })}>
-                이전 작품
-              </Link>
+          <nav className="hub-inline" aria-label="저장한 보고서 페이지">
+            <span>
+              {reports.count ?? 0}건 · {page}페이지
+            </span>
+            {page > 1 && (
+              <Link href={href({ page: String(page - 1) })}>이전 보고서</Link>
             )}
-            {worksPage * 20 < state.candidateTotal && (
-              <Link href={href({ worksPage: String(worksPage + 1) })}>
-                다음 작품
-              </Link>
+            {page * 10 < (reports.count ?? 0) && (
+              <Link href={href({ page: String(page + 1) })}>다음 보고서</Link>
             )}
           </nav>
         </>
       )}
-      <ReportArchive
-        reports={(reports.data ?? []) as GrowthReport[]}
-        teacher={teacher && staffClass?.review === true}
-      />
-      <nav className="hub-inline" aria-label="저장한 보고서 페이지">
-        <span>
-          {reports.count ?? 0}건 · {page}페이지
-        </span>
-        {page > 1 && (
-          <Link href={href({ page: String(page - 1) })}>이전 보고서</Link>
-        )}
-        {page * 10 < (reports.count ?? 0) && (
-          <Link href={href({ page: String(page + 1) })}>다음 보고서</Link>
-        )}
-      </nav>
       <Link href="/hub?tab=terms" className="text-link">
         학기 종료·진급 관리 →
       </Link>

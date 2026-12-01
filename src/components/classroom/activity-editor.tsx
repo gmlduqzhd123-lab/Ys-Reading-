@@ -13,6 +13,7 @@ import { quizDraft } from "@/app/classroom/quiz-actions";
 import { useWorkshopDraft, WorkshopDraftNotice } from "./work-draft";
 import { workshopDraftPayloads } from "@/lib/workshop-operations";
 import { WorkshopListControls } from "./list-controls";
+import { useWorkshopAssignmentRecovery, WorkshopAssignmentRecovery } from "./activity-assignment-recovery";
 export function ActivityEditor({
   owner,
   state,
@@ -49,6 +50,7 @@ export function ActivityEditor({
     [aiBusy, setAiBusy] = useState(false),
     [aiConsent, setAiConsent] = useState(false),
     [aiMessage, setAiMessage] = useState("");
+  const assignmentRecovery = useWorkshopAssignmentRecovery(owner, state.classroom.id, action.busy || action.blocked);
   const workDraft = useWorkshopDraft({
     owner,
     scope: "template",
@@ -117,6 +119,13 @@ export function ActivityEditor({
         같은 배부 버전으로 온라인 활동과 A4 인쇄를 준비합니다. 편집 후 다시
         배부해도 이전 학생의 활동·제출본은 유지됩니다.
       </p>
+      <WorkshopAssignmentRecovery
+        recovery={assignmentRecovery}
+        templates={state.templates}
+        disabled={action.busy || action.blocked}
+        archived={state.classroom.archived}
+        onConfirmed={template => setAssign(current => current?.id === template ? null : current)}
+      />
       <WorkshopDraftNotice draft={workDraft} />
       <form
         data-tool-dirty={dirty}
@@ -490,6 +499,7 @@ export function ActivityEditor({
                   className="button button-outline"
                   disabled={
                     action.busy || action.blocked || state.classroom.archived
+                    || assignmentRecovery.busy
                   }
                   onClick={() => {
                     setAssign(t);
@@ -563,11 +573,13 @@ export function ActivityEditor({
             disabled={
               action.busy ||
               action.blocked ||
+              assignmentRecovery.busy ||
+              state.classroom.archived ||
               (assign.kind === "quiz" && !confirmed)
             }
             onClick={async () => {
               if (
-                await action.run("activity_assign", {
+                await assignmentRecovery.begin({
                   template: assign.id,
                   revision: assign.revision,
                   dueAt: due ? new Date(due + "+09:00").toISOString() : "",

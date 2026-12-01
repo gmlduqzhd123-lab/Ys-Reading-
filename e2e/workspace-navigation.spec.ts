@@ -430,3 +430,52 @@ test("quick reading needs an explicit classroom and invalid search keeps it", as
   await expect(page.getByText(/전체 \d+건 ·/)).toBeVisible();
   await expect(end).not.toHaveAttribute("aria-invalid", "true");
 });
+
+test("teacher roster search keeps the class-wide readiness summary and class links", async ({ page, runtimeCheck }) => {
+  const { classroom } = fixture.navigation;
+  const teacher = fixture.accounts[1];
+  runtimeCheck.phase("open-class-readiness");
+  await page.goto("/operations?classroom=" + classroom);
+  await enter(page, teacher.email, teacher.password);
+  const readiness = page.locator('dl[aria-label="학급 전체 참여 준비"]');
+  await expect(readiness).toContainText(/학급 전체\s*[1-9]\d*명/);
+  const summary = await readiness.innerText();
+  const search = page.getByRole("textbox", { name: "학생 별칭·아이디 검색", exact: true });
+  const noMatch = "CI 검색 결과가 없는 준비 현황";
+  await search.fill(noMatch);
+  runtimeCheck.phase("search-without-altering-readiness");
+  await page.getByRole("button", { name: "학생 찾기", exact: true }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get("q") === noMatch);
+  await expect(page.locator("#student-roster tbody tr")).toHaveCount(0);
+  expect(await readiness.innerText()).toBe(summary);
+  await expect(page.getByRole("link", { name: "다음: 독서미션 배정", exact: true }))
+    .toHaveAttribute("href", "/app?view=classes&classroom=" + classroom);
+  await expect(page.getByRole("link", { name: "학급 보상·상점 준비", exact: true }))
+    .toHaveAttribute("href", "/hub?tab=economy&classroom=" + classroom);
+  runtimeCheck.phase("filter-pending-for-the-selected-class");
+  await page.getByRole("link", { name: "참여 준비 대기 학생 보기", exact: true }).click();
+  await expect(page).toHaveURL((url) =>
+    url.searchParams.get("classroom") === classroom && url.searchParams.get("rosterStatus") === "pending");
+  await expect(page.getByRole("link", { name: "전체 학생 보기", exact: true })).toBeVisible();
+  expect(await readiness.innerText()).toBe(summary);
+});
+
+test("teacher keeps representative writing selected across report pages", async ({ page, runtimeCheck }) => {
+  const { classroom, student } = fixture.reportSelection;
+  const teacher = fixture.accounts[1];
+  const query = new URLSearchParams({ classroom, student, section: "evidence" });
+  runtimeCheck.phase("choose-report-work-across-pages");
+  await page.goto("/reports?" + query);
+  await enter(page, teacher.email, teacher.password);
+  const choices = page.getByRole("group", { name: "대표 작품 선택 · 최대 3편", exact: true });
+  const selected = choices.getByRole("list", { name: "선택한 대표 작품", exact: true });
+  await choices.getByRole("checkbox", { name: /CI 보고서 작품 21 ·/ }).check();
+  await choices.getByRole("button", { name: "다음 작품", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("worksPage") === "2");
+  await expect(selected).toContainText("CI 보고서 작품 21");
+  await choices.getByRole("checkbox", { name: /CI 보고서 작품 1 ·/ }).check();
+  await expect(choices.getByText("대표 작품 2편 선택", { exact: true })).toBeVisible();
+  await choices.getByRole("button", { name: "이전 작품", exact: true }).click();
+  await expect(choices.getByRole("checkbox", { name: /CI 보고서 작품 21 ·/ })).toBeChecked();
+  await expect(selected).toContainText("CI 보고서 작품 1 ·");
+});

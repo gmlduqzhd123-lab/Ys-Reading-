@@ -342,6 +342,34 @@ fixtureSql(`insert into public.reading_logs(classroom_id,student_id,book,read_on
   insert into public.reading_logs(id,classroom_id,student_id,book,read_on,status,thought,created_at)
   values ('${olderExportId}','${cls.id}','${mobileUser.data.user.id}',jsonb_build_object('title','CI 다음 페이지 기록'),
   '2023-01-01','reading','내보내기 마지막 페이지 확인','2023-01-02');`);
+const reportClassroom = randomUUID();
+const reportStudent = await result(await admin.auth.admin.createUser({
+  email: "ci.report." + randomUUID() + "@example.com",
+  password: nextPassword,
+  email_confirm: true,
+  user_metadata: { display_name: "CI 대표 작품 학생" },
+}), "CI_REPORT_STUDENT");
+if (!reportStudent.user) throw Error("CI_REPORT_STUDENT_MISSING");
+const reportStudentId = reportStudent.user.id;
+fixtureSql(`
+  update public.profiles set consent_status='verified',must_change_password=false where id='${reportStudentId}';
+  insert into public.classrooms(id,name,teacher_id,created_at)
+  values('${reportClassroom}','햇살 보고서 검사 학급','${accounts[1].id}','2020-01-02');
+  insert into public.enrollments(classroom_id,student_id) values('${reportClassroom}','${reportStudentId}');
+  with seed as (
+    select gen_random_uuid() as id, n
+    from generate_series(1,21) n
+  ), assigned as (
+    insert into public.assignments(id,classroom_id,mission_id,mission_snapshot)
+    select seed.id,'${reportClassroom}',m.id,to_jsonb(m) from seed
+    cross join public.missions m where m.id='${navigationMission.id}'
+    returning id
+  )
+  insert into public.submissions(assignment_id,student_id,version,status,title,body,created_at,request_id)
+  select assigned.id,'${reportStudentId}',1,'completed','CI 보고서 작품 ' || seed.n,
+    '대표 작품 선택을 검증하는 합성 글입니다.','2026-01-01'::timestamptz+seed.n*interval '1 day',gen_random_uuid()
+  from assigned join seed using(id);
+`);
 fs.writeFileSync(
   "e2e/.runtime/fixtures.json",
   JSON.stringify({
@@ -366,6 +394,7 @@ fs.writeFileSync(
       filterRecord: { title: filterStudent.title, student: filterStudent.name, mission: navigationMission.title },
     },
     olderExportId,
+    reportSelection: { classroom: reportClassroom, student: reportStudentId },
     operatorSecret: enrollment.data.totp.secret,
   }),
   { mode: 0o600 },

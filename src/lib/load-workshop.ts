@@ -45,8 +45,7 @@ export async function loadWorkshopLists(
     [
       all ||
         section === "activities" ||
-        section === "settings" ||
-        (student && section === "today"),
+        section === "settings",
       "activities",
       "activity",
     ],
@@ -64,14 +63,20 @@ export async function loadWorkshopLists(
       "report",
     ],
   ] as const;
-  const results = await Promise.all(
-    requests.map(
-      async ([needed, kind, prefix]) =>
-        [kind, needed ? await get(kind, prefix) : null] as const,
-    ),
-  );
+  const studentActivities = student && (all || section === "today")
+    ? Promise.resolve(c.rpc("student_workshop_activities", { p_classroom: state.classroom.id })
+      .abortSignal(AbortSignal.timeout(8000)))
+      .then(({ data, error }) => error ? null : data as ClassroomToolState["studentActivities"])
+      .catch(() => null)
+    : undefined;
+  const [results, recommendations] = await Promise.all([
+    Promise.all(requests.map(async ([needed, kind, prefix]) =>
+      [kind, needed ? await get(kind, prefix) : null] as const)),
+    studentActivities,
+  ]);
   const result = {
     ...state,
+    studentActivities: recommendations,
     lists: {},
     activities: [],
     answers: [],

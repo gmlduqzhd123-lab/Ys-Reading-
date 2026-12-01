@@ -213,8 +213,15 @@ export interface ActivityAnswer {
     }[];
   };
 }
+export interface StudentWorkshopActivity {
+  id: string;
+  title: string;
+  due_at: string | null;
+  status: "new" | ActivityAnswer["status"];
+}
 export interface ClassroomToolState {
   lists?:Record<string,{total:number;page:number;size:number}>;
+  studentActivities?: { next: StudentWorkshopActivity[]; recent: StudentWorkshopActivity[] } | null;
   papers: {
     activity_id: string;
     student_id: string;

@@ -77,6 +77,30 @@ describe("Paged operations workspace", () => {
         .v.students,
     ).toHaveLength(50);
   });
+  it("counts classroom-wide readiness and searches pending students before pagination", async () => {
+    await db.exec("update public.profiles set consent_status='verified', must_change_password=false where role='student'");
+    await db.exec(`
+      update public.profiles set must_change_password=true where display_name in ('학생 101', '학생 103');
+      update public.profiles set consent_status='pending' where display_name in ('학생 102', '학생 103');
+      update public.profiles set account_active=false, must_change_password=true where display_name='학생 104';
+    `);
+    await asUser(db, t);
+    const expected = { total: 105, ready: 101, passwordPending: 2, consentPending: 2, paused: 1 };
+    const first = await read(), third = await read(c, { studentPage: 3, q: "학생" });
+    expect(first.readiness).toEqual(expected);
+    expect(third.readiness).toEqual(expected);
+    const pending = await read(c, { rosterStatus: "pending" });
+    expect(pending.pages.rosterStatus).toBe("pending");
+    expect(pending.totals.students).toBe(3);
+    expect(pending.readiness).toEqual(expected);
+    expect(pending.students.map((row: { display_name: string }) => row.display_name))
+      .toEqual(["학생 101", "학생 102", "학생 103"]);
+    const noMatch = await read(c, { q: "%", rosterStatus: "pending" });
+    expect(noMatch.students).toEqual([]);
+    expect(noMatch.readiness).toEqual(expected);
+    await asUser(db, other);
+    expect(await forbidden(db, () => read(c, { rosterStatus: "pending" }))).toContain("BF_FORBIDDEN");
+  });
   it("keeps operator queues independent of the current student page", async () => {
     await db.exec("reset role");
     const students = (

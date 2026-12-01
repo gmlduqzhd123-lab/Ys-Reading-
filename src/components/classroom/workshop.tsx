@@ -12,6 +12,7 @@ import { FamilyShare } from "./family-share";
 import { ClassroomEvidence } from "./evidence";
 import { useToolAction } from "./use-tool-action";
 import { workshopHref, type WorkshopSection } from "@/lib/workshop-operations";
+import { formatOperationsDate } from "@/lib/operations";
 export function ClassroomWorkshop({
   owner,
   state,
@@ -174,21 +175,43 @@ export function ClassroomWorkshop({
             />
             <section className="panel">
               <h2>이어서 할 우리 반 활동</h2>
-              {state.activities
-                .filter((a) => a.active)
-                .slice(0, 3)
-                .map((a) => (
+              {state.studentActivities ? <>
+                {state.studentActivities.next.length === 0 && (
+                  <p>지금 제출하거나 고쳐 쓸 활동이 없어요.</p>
+                )}
+                {state.studentActivities.next.map((a) => (
                   <article className="tool-card" key={a.id}>
-                    <h3>{a.snapshot.title}</h3>
+                    <h3>{a.title}</h3>
+                    <p>{a.status === "revision_requested" ? "선생님의 고쳐쓰기 요청" : "아직 제출하지 않음"}
+                      {a.due_at && <> · 마감 <time dateTime={a.due_at}>{formatOperationsDate(a.due_at)}</time></>}
+                    </p>
                     <Link
                       prefetch={false}
                       className="button button-primary"
                       href={"/classroom/activity/" + a.id}
                     >
-                      이 활동 이어 하기
+                      {a.status === "revision_requested" ? "고쳐 쓰기" : "활동 시작"}
                     </Link>
                   </article>
                 ))}
+                {state.studentActivities.recent.length > 0 && <>
+                  <h3>최근 제출한 우리 반 활동</h3>
+                  {state.studentActivities.recent.map((a) => (
+                    <article className="tool-card" key={a.id}>
+                      <h4>{a.title}</h4>
+                      <p>{a.status === "completed" ? "선생님 확인 완료" : a.status === "revision_requested" ? "고쳐쓰기 기한 종료" : "선생님 확인 대기"}</p>
+                      <Link prefetch={false} className="button button-outline" href={"/classroom/activity/" + a.id}>
+                        내 답안 보기
+                      </Link>
+                    </article>
+                  ))}
+                </>}
+              </> : <>
+                <p role="status">이어서 할 활동을 불러오지 못했어요.</p>
+                <button type="button" className="button button-outline" onClick={() => router.refresh()}>
+                  활동 다시 불러오기
+                </button>
+              </>}
               <Link
                 prefetch={false}
                 href={workshopHref(state.classroom.id, "activities")}
@@ -381,6 +404,7 @@ export function ClassroomWorkshop({
               )}
               {show("maker") && (
                 <ActivityEditor
+                  key={owner + ":" + state.classroom.id}
                   owner={owner}
                   state={state}
                   aiReady={aiReady}

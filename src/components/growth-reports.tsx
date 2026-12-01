@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { formatKoreanDate } from "@/lib/rules";
@@ -9,30 +9,63 @@ import {
 } from "@/components/teacher-work-draft";
 import {
   createReport,
+  readSelectedReportWorks,
   reviewReport,
   previewReportBatch,
   saveReportBatch,
 } from "@/app/reports/actions";
 import {
   reportCounts,
+  reportWorkIds,
   type GrowthReport,
   type ReportState,
+  type SelectedReportWork,
 } from "@/lib/growth-report";
+
+export function ReportReadNotice({ message, label }: { message: string; label: string }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  return (
+    <div className="notice">
+      <p role="status">{message}</p>
+      <button type="button" className="button button-outline" disabled={pending}
+        onClick={() => start(() => router.refresh())}>
+        {pending ? "다시 불러오는 중…" : label}
+      </button>
+    </div>
+  );
+}
+
 export function ReportComposer({
   state,
   owner,
+  previousWorks,
+  nextWorks,
+  previousEvidence,
+  nextEvidence,
+  evidenceFailed,
 }: {
   state: ReportState;
   owner: string;
+  previousWorks?: string;
+  nextWorks?: string;
+  previousEvidence?: string;
+  nextEvidence?: string;
+  evidenceFailed: boolean;
 }) {
   const router = useRouter(),
     [title, setTitle] = useState(state.student.name + "의 책숲 성장 기록"),
     [note, setNote] = useState(""),
     [works, setWorks] = useState<string[]>([]),
+    [workDetails, setWorkDetails] = useState<Record<string, SelectedReportWork>>({}),
+    [verifyWorks, setVerifyWorks] = useState<string[]>([]),
+    [workLookupFailed, setWorkLookupFailed] = useState(false),
     [sources, setSources] = useState<string[]>([]),
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [paging, startPaging] = useTransition();
+  const { classroom: { id: classroom }, student: { id: student }, from, until } = state;
   const request = useRef(crypto.randomUUID());
   const draft = useTeacherWorkDraft({
     owner,
@@ -51,14 +84,10 @@ export function ReportComposer({
           : state.student.name + "의 책숲 성장 기록",
       );
       setNote(typeof p.note === "string" ? p.note : "");
-      setWorks(
-        Array.isArray(p.works)
-          ? p.works.filter(
-              (id): id is string =>
-                typeof id === "string" && state.works.some((w) => w.id === id),
-            )
-          : [],
-      );
+      const ids = reportWorkIds(p.works);
+      setWorks(ids);
+      setVerifyWorks(ids);
+      setWorkLookupFailed(false);
       setSources(
         Array.isArray(p.sources)
           ? p.sources.filter(
@@ -72,9 +101,40 @@ export function ReportComposer({
       request.current = crypto.randomUUID();
     },
   });
+  useEffect(() => {
+    if (!verifyWorks.length || workLookupFailed) return;
+    let current = true;
+    void readSelectedReportWorks({ owner, classroom, student, from, until, works: verifyWorks })
+      .then((rows) => {
+        if (!current) return;
+        const allowed = new Set(rows.map((w) => w.id));
+        setWorkDetails((previous) => ({ ...previous, ...Object.fromEntries(rows.map((w) => [w.id, w])) }));
+        if (allowed.size < verifyWorks.length) {
+          setWorks((previous) => previous.filter((id) => !verifyWorks.includes(id) || allowed.has(id)));
+          setMessage("복원한 작품 중 현재 선택할 수 없는 작품을 제외했어요. 남은 작품을 확인해 주세요.");
+        }
+        setVerifyWorks([]);
+      })
+      .catch(() => { if (current) setWorkLookupFailed(true); });
+    return () => { current = false; };
+  }, [owner, classroom, student, from, until, verifyWorks, workLookupFailed]);
+
   function changed() {
     request.current = crypto.randomUUID();
     setConfirmed(false);
+  }
+  function removeWork(id: string) {
+    setWorks((previous) => previous.filter((value) => value !== id));
+    setVerifyWorks((previous) => previous.filter((value) => value !== id));
+    changed();
+  }
+  function pageButton(href: string | undefined, label: string) {
+    return href && (
+      <button type="button" className="button button-outline" disabled={paging}
+        onClick={() => startPaging(() => router.push(href, { scroll: false }))}>
+        {label}
+      </button>
+    );
   }
   return (
     <section className="panel">
@@ -110,8 +170,29 @@ export function ReportComposer({
         제출한 횟수는 실력 향상을 자동 평가하지 않습니다. 출석 활동일은 학교
         출결과 다릅니다.
       </p>
-      <fieldset disabled={busy || draft.blocked}>
+      <fieldset disabled={busy || draft.blocked} aria-busy={paging}>
         <legend>대표 작품 선택 · 최대 3편</legend>
+        <p role="status">대표 작품 {works.length}편 선택</p>
+        {works.length > 0 && (
+          <ul aria-label="선택한 대표 작품">
+            {works.map((id, index) => {
+              const work = workDetails[id] ?? state.works.find((w) => w.id === id);
+              const name = work ? `${work.title} · ${work.version}번째 글` : `선택한 작품 ${index + 1}`;
+              return <li key={id} className="hub-inline">
+                <span>{name}</span>
+                <button type="button" className="button button-outline" aria-label={name + " 선택 해제"}
+                  onClick={() => removeWork(id)}>선택 해제</button>
+              </li>;
+            })}
+          </ul>
+        )}
+        {verifyWorks.length > 0 && (
+          <div className="notice">
+            <p role="status">{workLookupFailed ? "보관한 작품을 확인하지 못했어요." : "보관한 작품의 현재 상태를 확인하고 있어요."}</p>
+            {workLookupFailed && <button type="button" className="button button-outline"
+              onClick={() => setWorkLookupFailed(false)}>보관한 작품 다시 확인</button>}
+          </div>
+        )}
         {!state.works.length && (
           <p>
             선택한 기간에 완료한 글이 없어요. 활동 수치와 선생님 의견만으로도
@@ -126,12 +207,11 @@ export function ReportComposer({
                 checked={works.includes(w.id)}
                 disabled={!works.includes(w.id) && works.length >= 3}
                 onChange={(e) => {
-                  setWorks((old) =>
-                    e.target.checked
-                      ? [...old, w.id]
-                      : old.filter((id) => id !== w.id),
-                  );
-                  changed();
+                  if (e.target.checked) {
+                    setWorks((old) => [...old, w.id]);
+                    setWorkDetails((old) => ({ ...old, [w.id]: { id: w.id, title: w.title, version: w.version } }));
+                    changed();
+                  } else removeWork(w.id);
                 }}
               />
               {w.title} · {w.version}번째 글
@@ -146,10 +226,12 @@ export function ReportComposer({
         ))}
         <p>
           완료 작품 {state.candidateTotal}편 중 현재 {state.works.length}
-          편입니다. 다른 페이지로 이동하면 아직 저장하지 않은 선택과 의견은
-          달라질 수 있어요. 교사 초안 불러오기로 보관한 입력을 복원할 수
-          있습니다.
+          편을 보고 있어요.
         </p>
+        <nav className="hub-inline" aria-label="대표 작품 페이지">
+          {pageButton(previousWorks, "이전 작품")}
+          {pageButton(nextWorks, "다음 작품")}
+        </nav>
         <fieldset>
           <legend>수업 활동 근거 선택 · 최대 3개</legend>
           <p>
@@ -157,6 +239,8 @@ export function ReportComposer({
             근거를 선택합니다. 선택한 원문만 이 보고서 판에 보존되어 학생·보호자
             공유와 파일·Google 내보내기에 포함됩니다.
           </p>
+          {evidenceFailed && <ReportReadNotice message="수업 활동의 보고서 근거를 읽지 못했어요."
+            label="수업 근거 다시 불러오기" />}
           {(state.evidenceCandidates ?? []).map((v) => (
             <div className="hub-record" key={v.key}>
               <label className="hub-check">
@@ -203,40 +287,8 @@ export function ReportComposer({
             </button>
           )}
           <nav className="button-row" aria-label="보고서 수업 근거 목록">
-            {(state.evidencePage ?? 1) > 1 && (
-              <Link
-                href={
-                  "/reports?" +
-                  new URLSearchParams({
-                    classroom: state.classroom.id,
-                    student: state.student.id,
-                    ...(state.from
-                      ? { from: state.from, until: state.until! }
-                      : {}),
-                    evidencePage: String((state.evidencePage ?? 1) - 1),
-                  })
-                }
-              >
-                보고서 수업 근거 이전
-              </Link>
-            )}
-            {(state.evidencePage ?? 1) * 30 < (state.evidenceTotal ?? 0) && (
-              <Link
-                href={
-                  "/reports?" +
-                  new URLSearchParams({
-                    classroom: state.classroom.id,
-                    student: state.student.id,
-                    ...(state.from
-                      ? { from: state.from, until: state.until! }
-                      : {}),
-                    evidencePage: String((state.evidencePage ?? 1) + 1),
-                  })
-                }
-              >
-                보고서 수업 근거 다음
-              </Link>
-            )}
+            {pageButton(previousEvidence, "보고서 수업 근거 이전")}
+            {pageButton(nextEvidence, "보고서 수업 근거 다음")}
           </nav>
         </fieldset>
         <label className="field">
@@ -277,7 +329,7 @@ export function ReportComposer({
         </label>
         <button
           className="button button-primary"
-          disabled={!confirmed || !title.trim()}
+          disabled={!confirmed || !title.trim() || verifyWorks.length > 0 || paging}
           onClick={async () => {
             if (busy) return;
             setBusy(true);

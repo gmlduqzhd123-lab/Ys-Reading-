@@ -9,6 +9,7 @@ export type OperationsFilters = {
   deletionPage: number;
   auditPage: number;
   q: string;
+  rosterStatus: "all" | "pending";
 };
 export function operationsFilters(
   params: Record<string, string | undefined>,
@@ -23,6 +24,7 @@ export function operationsFilters(
     deletionPage: page("deletionPage"),
     auditPage: page("auditPage"),
     q: (params.q ?? "").trim().slice(0, 80),
+    rosterStatus: params.rosterStatus === "pending" ? "pending" : "all",
   };
 }
 export async function loadOperationsWorkspace(

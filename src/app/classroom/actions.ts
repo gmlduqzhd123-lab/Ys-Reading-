@@ -9,6 +9,7 @@ import {
   type Evidence,
 } from "@/lib/classroom-tools";
 import { z } from "zod";
+import { assignmentReceiptInput, knownActivityAssignmentFailure } from "@/lib/workshop-assignment-recovery";
 export async function classroomToolCommand(input: unknown) {
   try {
     const v = toolInput.parse(input),
@@ -31,7 +32,25 @@ export async function classroomToolCommand(input: unknown) {
       data: r.data as Record<string, unknown>,
     };
   } catch (e) {
-    return { ok: false, message: toolError(e), data: null };
+    return { ok: false, message: toolError(e), data: null, definitive: knownActivityAssignmentFailure(e) };
+  }
+}
+
+export async function classroomAssignmentReceipt(input: unknown) {
+  try {
+    const v = assignmentReceiptInput.parse(input);
+    const p = await requireProfile();
+    if (p.id !== v.owner || p.role !== "teacher") throw Error("BF_FORBIDDEN");
+    const c = await createClient();
+    const r = await c.rpc("workshop_assignment_receipt", {
+      p_classroom: v.classroom,
+      p_request: v.request,
+      p_payload: v.payload,
+    }).abortSignal(AbortSignal.timeout(8000));
+    if (r.error) throw r.error;
+    return { ok: true as const, id: z.uuid().nullable().parse(r.data) };
+  } catch (e) {
+    return { ok: false as const, message: toolError(e) };
   }
 }
 export async function classroomEvidence(
