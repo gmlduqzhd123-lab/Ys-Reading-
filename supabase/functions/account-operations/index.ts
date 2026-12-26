@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
+import { defaultApiKey } from "../_shared/api-keys.mjs";
 import {assertPasswordNotBreached} from "../_shared/password-safety.ts";
 import {
   parseAccountInput,
@@ -14,34 +15,37 @@ const headers = {
 };
 // This endpoint validates the bearer user itself. It never accepts a claimed actor ID.
 Deno.serve(async (req: Request) => {
-  if (
-    req.method === "GET" &&
-    new URL(req.url).searchParams.get("health") === "1"
-  )
-    return new Response(
-      JSON.stringify({ service: "bookforest-account-worker", protocol: 2, passwordSafety: true, passwordSafetyEnabled: (Deno.env.get("SUPABASE_URL")??"").startsWith("https://") }),
-      { status: 200, headers },
-    );
-  if (req.method !== "POST")
+  const reply = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers });
+  const health = req.method === "GET" && new URL(req.url).searchParams.get("health") === "1";
+  if (!health && req.method !== "POST")
     return new Response(null, { status: 405, headers });
+  const url = Deno.env.get("SUPABASE_URL");
+  const publishable = defaultApiKey(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS"), "publishable");
+  const key = defaultApiKey(Deno.env.get("SUPABASE_SECRET_KEYS"), "secret");
+  if (!url || !publishable || !key)
+    return reply({ ok: false, code: "BF_CONFIGURATION_ERROR" }, 503);
+  if (health)
+    return reply({
+      service: "bookforest-account-worker", protocol: 2, passwordSafety: true,
+      passwordSafetyEnabled: url.startsWith("https://"), keyMode: "publishable-secret",
+    });
   const authorization = req.headers.get("authorization") ?? "";
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const userClient = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+  if (!/^Bearer\s+\S+$/i.test(authorization))
+    return reply({ ok: false, code: "BF_UNAUTHENTICATED" }, 401);
+  const userClient = createClient(url, publishable, {
     global: { headers: { Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const admin = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const reply = (body: unknown, status = 200) =>
-    new Response(JSON.stringify(body), { status, headers });
   try {
     const token = authorization.replace(/^Bearer\s+/i, "");
     const {
       data: { user },
       error: authError,
-    } = await admin.auth.getUser(token);
+    } = await userClient.auth.getUser(token);
     if (authError || !user)
       return reply({ ok: false, code: "BF_UNAUTHENTICATED" }, 401);
     const text = await req.text();
@@ -79,7 +83,7 @@ Deno.serve(async (req: Request) => {
     if (error) return reply({ ok: false, code: safeError(error.message) }, 409);
     if (input.kind === "change_password" && !job.done) {
       if (!user.email) return reply({ ok: false, code: "BF_FORBIDDEN" }, 403);
-      const verifier = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      const verifier = createClient(url, publishable, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       let verified = await verifier.auth.signInWithPassword({

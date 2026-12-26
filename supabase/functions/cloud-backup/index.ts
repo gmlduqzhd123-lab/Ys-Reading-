@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { defaultApiKey } from "../_shared/api-keys.mjs";
 import { encryptCloud } from "../_shared/cloud-crypto.mjs";
 import { readCloudJob } from "../_shared/cloud-request.mjs";
 declare const Deno: {
@@ -22,12 +23,16 @@ Deno.serve(async (r) => {
   } catch {
     return reply(400, { code: "INVALID_REQUEST" });
   }
-  const url = Deno.env.get("SUPABASE_URL")!,
-    secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const url = Deno.env.get("SUPABASE_URL"),
+    secret = defaultApiKey(Deno.env.get("SUPABASE_SECRET_KEYS"), "secret");
+  if (!url || !secret)
+    return reply(503, { code: "CLOUD_CONFIGURATION_ERROR" });
   const client = createClient(url, secret, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const claimed = await client.rpc("claim_cloud_backup_job", { p_job: id });
+  if (claimed.status === 401)
+    return reply(503, { code: "CLOUD_CONFIGURATION_ERROR" });
   if (claimed.error || !claimed.data)
     return reply(403, { code: "JOB_UNAVAILABLE" });
   try {
