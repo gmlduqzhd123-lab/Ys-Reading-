@@ -39,8 +39,8 @@
 
 1. 순서대로 DB 마이그레이션을 적용한다. 공개 학습 테이블에는 RLS와 계정 상태를 검사하는 추가 정책이 있다.
 2. `supabase/functions/account-operations/index.ts`와 `_shared/account-worker.ts`를 Supabase Edge Function `account-operations`로 배포한다. SDK 버전은 고정되어 있다.
-3. 함수는 Supabase가 제공하는 `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`를 사용한다. 관리자 키는 브라우저나 Next 공개 환경 변수로 전달하지 않는다. Next 서버에는 기존 URL·publishable key만 있으면 된다.
-4. 이 함수는 새 publishable key와 호환되도록 플랫폼의 구형 JWT 검사 대신 **함수 내부 `auth.getUser(bearer token)` 검사**를 사용한다(`verify_jwt=false`). DB는 같은 사용자 JWT로 발급·복구 권한을 다시 검사한다. 인증 없는 호출은 401, 다른 학급 대상은 거부한다. 서비스 키는 승인된 Auth API 처리와 서비스 전용 완료 RPC에만 사용한다.
+3. 배포 전에 Supabase의 Edge Function Secrets에서 `SUPABASE_PUBLISHABLE_KEYS`와 `SUPABASE_SECRET_KEYS`에 각각 `default` 키가 있는지 확인한다. 두 함수 모두 `_shared/api-keys.mjs`를 포함해 배포한다. 계정 함수는 사용자 확인·권한 검사·비밀번호 검증에 공개 키를 쓰고, 관리자 작업에는 서버 비밀 키를 쓴다. 백업 함수는 서버 비밀 키만 사용한다. 키가 누락되면 해당 작업은 503으로 중단한다. 키 값을 로그나 상태 응답으로 전송하지 않는다.
+4. 계정 함수는 **함수 내부 `auth.getUser(bearer token)` 검사**를 사용한다(`verify_jwt=false`). DB는 같은 사용자 JWT로 발급·복구 권한을 다시 검사한다. 인증 없는 호출은 401, 다른 학급 대상은 거부한다. 비밀 키는 승인된 관리 작업과 작업 요청의 중복 검사에 사용한다. 키를 바꾸면 같은 요청의 지문도 달라지므로 진행 중인 계정 작업을 먼저 확인한다. 배포 후 `?health=1`에서 `keyMode`가 `publishable-secret`인지 확인한다. 웹 배포와 함수 배포는 별개다.
 5. 정지·재발급·비밀번호 변경 시 `security_cutoff`를 기록하고 서명된 JWT의 `session_id`를 `auth.sessions`의 생성 시각과 대조한다. JWT 만료 전이라도 이전 세션은 학습 RPC·RLS를 통과하지 못한다.
 
 Vercel 연결은 이 Supabase 함수 실행의 전제가 아니다. 사용자의 후속 승인으로 기존 Vercel `reading`의 운영 설정과 공개 재배포를 완료했고 공개 주소에서 실제 운영자 Google 로그인·관리 화면을 확인했다. 로컬 Drive 연결은 확인했고 공개 Drive 연결은 Google 콜백 오류·승인 로딩으로 완료를 확인하지 못했다. 실제 Google 파일 생성, 학생 계정·동의 근거 확인, 학교 기기·수업 검증은 별도 확인 대상이다. 최신 상태는 [LOCAL-ACCOUNT-GOOGLE.md](LOCAL-ACCOUNT-GOOGLE.md)를 따른다.
